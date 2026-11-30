@@ -58,8 +58,8 @@
       "branch": "main",
       "subpath": null,
       "vendoredAt": "2026-08-08T17:43:02Z",
-      "lastSync": "2026-11-23T07:12:05Z",
-      "lastSyncTree": "ed94f1be4ac417feafea5f980729e522cf74dce5",
+      "lastSync": "2026-11-30T07:46:54Z",
+      "lastSyncTree": "980ad3651061073eecf66d5c61166b9d1907bff9",
       "notes": ""
     },
     {
@@ -83,8 +83,8 @@
       "subpath": "skills/cn-patent-fast-track-screener",
       "localPrefix": "skills/cn-patent-fast-track-screener",
       "vendoredAt": "2026-11-06T13:57:52Z",
-      "lastSync": "2026-11-23T07:12:06Z",
-      "lastSyncTree": "915621808d2aed742cca7ad91fd6419744edd737",
+      "lastSync": "2026-11-30T07:46:55Z",
+      "lastSyncTree": "e43fb7f171c927dc4208598a2f50d2a3ff599df3",
       "notes": "Own public package. Develop and release in ip-practice-workbench-skills; myskill syncs this skill subdirectory."
     },
     {
@@ -96,8 +96,8 @@
       "subpath": "skills/cn-office-action-prior-art-collector",
       "localPrefix": "skills/cn-office-action-prior-art-collector",
       "vendoredAt": "2026-11-06T13:57:52Z",
-      "lastSync": "2026-11-23T07:12:06Z",
-      "lastSyncTree": "d8c5a2f42c1938c1e2d56f7c88e763891d079d90",
+      "lastSync": "2026-11-30T07:46:55Z",
+      "lastSyncTree": "b5d483eafe12f7e8d4c0e3b2580086d78676b0d4",
       "notes": "Own public package. Develop and release in ip-practice-workbench-skills; myskill syncs this skill subdirectory."
     },
     {
@@ -109,8 +109,8 @@
       "subpath": "skills/cn-trademark-goods-services-recommender",
       "localPrefix": "skills/cn-trademark-goods-services-recommender",
       "vendoredAt": "2026-11-06T13:57:52Z",
-      "lastSync": "2026-11-23T07:12:07Z",
-      "lastSyncTree": "a000de38ba0facbc53d8bc1053bc9fdc1204a0f1",
+      "lastSync": "2026-11-30T07:46:55Z",
+      "lastSyncTree": "a84a9d61b762e5d3e628df49f05504ad64a2005b",
       "notes": "Own public package. Develop and release in ip-practice-workbench-skills; myskill syncs this skill subdirectory."
     }
   ]
