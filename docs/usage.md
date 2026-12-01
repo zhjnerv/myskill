@@ -90,6 +90,10 @@ git commit
 
 它从每个 skill 的 `upstream` 拉进本仓库，再推到 `origin/main`。不更新你的 fork，也不给原作者开 PR。
 
+**它跳过 fork 这一步。** 想完整走「① fork 追平原作者 → ② fork 同步进本仓库」，要在本机跑
+`skill-sync.ps1 -FromUpstream`。只跑 Actions 或只跑 `sync_upstream_skills.py`，fork 会一直停在旧版本，
+以后 `skill-push.ps1` 开的 PR 也会基于陈旧的 fork。
+
 已经提交进本仓库的修改会留下来：
 
 - 只有上游改过的文件，照单更新。
