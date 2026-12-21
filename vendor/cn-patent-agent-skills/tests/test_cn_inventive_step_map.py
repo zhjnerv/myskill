@@ -360,3 +360,87 @@ def test_validation_is_idempotent(software_case):
     first = run_val(tmp_path, ism).stdout
     second = run_val(tmp_path, ism).stdout
     assert first == second
+
+
+def test_pending_decisions_use_feature_names_not_codes(software_case):
+    """面向人类的待决文案不得暴露 F000 代码，应使用台账中的区别特征名称。"""
+    import re
+    tmp_path, ism = software_case
+    ledger_path = tmp_path / "ledger.json"
+    ledger = json.loads(ledger_path.read_text("utf-8"))
+    ledger["features"][0]["name"] = "双标识绑定校验"
+    ledger["features"][1]["name"] = "播完释放凭证"
+    ledger["features"][1]["prior_art_status"] = {"verdict": "not_searched"}
+    write_json(ledger_path, ledger)
+    arch_path = tmp_path / "arch.json"
+    arch = json.loads(arch_path.read_text("utf-8"))
+    arch["core_protection_point"]["feature_ids"] = ["F010", "F011"]
+    write_json(arch_path, arch)
+    data = json.loads(ism.read_text("utf-8"))
+    data["source_artifacts"][2]["sha256"] = digest(ledger_path)
+    data["source_artifacts"][3]["sha256"] = digest(arch_path)
+    for c in data["cells"]:
+        if c["feature_id"] == "F011" and c["ref_id"] == "COMMON_KNOWLEDGE":
+            c["common_knowledge_risk"] = "medium"
+            c["evidence_type"] = "教科书"
+    write_json(ism, data)
+    code, report = _report(tmp_path, ism)
+    assert code == 0
+    for item in report["pending_decisions"]:
+        blob = json.dumps(
+            {
+                "locator": item["target"]["locator"],
+                "question": item["question"],
+                "adopted_default": item["adopted_default"],
+                "options": item["options"],
+            },
+            ensure_ascii=False,
+        )
+        assert not re.search(r"(?<![A-Za-z0-9_])F\d{3}(?![A-Za-z0-9_])", blob), blob
+    assert any("播完释放凭证" in item["question"] for item in report["pending_decisions"])
+
+
+def test_minimal_defensible_sets_pruning_and_budget():
+    """验证 15 个特征满载时剪枝结果与暴力穷举一致，且超预算抛出明确错误。"""
+    import importlib.util
+    import itertools
+    spec = importlib.util.spec_from_file_location("ism_validator_mod", VALIDATOR)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    features = frozenset(f"F{i:03d}" for i in range(1, 16))
+    calls = 0
+
+    def fake_grade(sub: frozenset[str]) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        # 只要含 F001 或同时含 F002 与 F003 即 defensible
+        ok = ("F001" in sub) or ({"F002", "F003"} <= sub)
+        return {"grade": "defensible" if ok else "weak"}
+
+    minimal = mod.compute_minimal_defensible_sets(features, fake_grade)
+    assert minimal == [["F001"], ["F002", "F003"]]
+    brute_total = (1 << len(features)) - 1
+    assert calls < brute_total // 2, f"剪枝未显著减少评估次数：{calls} vs {brute_total}"
+
+    # 小集合对照暴力穷举
+    small = frozenset({"F001", "F002", "F003", "F004", "F005"})
+    def complex_grade(sub: frozenset[str]) -> dict[str, str]:
+        ok = ({"F001", "F004"} <= sub) or ({"F002", "F003", "F005"} <= sub)
+        return {"grade": "defensible" if ok else "weak"}
+
+    brute = [
+        frozenset(c)
+        for sz in range(1, len(small) + 1)
+        for c in itertools.combinations(sorted(small), sz)
+        if complex_grade(frozenset(c))["grade"] == "defensible"
+    ]
+    expected = sorted(sorted(s) for s in brute if not any(o < s for o in brute))
+    assert mod.compute_minimal_defensible_sets(small, complex_grade) == expected
+
+    with pytest.raises(mod.InventiveStepMapError, match="计算预算上限"):
+        mod.compute_minimal_defensible_sets(
+            features,
+            lambda _sub: {"grade": "weak"},
+            max_evaluations=50,
+        )

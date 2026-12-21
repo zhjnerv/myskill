@@ -74,10 +74,10 @@ def _drawio_cli_available() -> bool:
 DRAWIO_CLI_AVAILABLE = _drawio_cli_available()
 
 
-def run(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run(script: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(script), *args], cwd=ROOT,
-        capture_output=True, text=True, encoding="utf-8", check=False,
+        capture_output=True, text=True, encoding="utf-8", env=env, check=False,
     )
 
 
@@ -789,13 +789,14 @@ def test_stability_checker_has_positive_and_negative_evidence(constraint_id, obs
         and constraint_id in case["constraint_ids"]
     ]
     assert positives and negatives
-    positive = run(STABILITY_CHECKER, *expand(positives[0]))
+    env = domain_fixtures.stability_checker_env(tmp_path)
+    positive = run(STABILITY_CHECKER, *expand(positives[0]), env=env)
     assert positive.returncode == 0, positive.stdout + positive.stderr
     positive_payload = json.loads(positive.stdout.splitlines()[-1])
     assert positive_payload["passed_constraint_ids"] == [constraint_id]
     assert positive_payload["measurements"][constraint_id][measurement] is True
 
-    negative = run(STABILITY_CHECKER, *expand(negatives[0]))
+    negative = run(STABILITY_CHECKER, *expand(negatives[0]), env=env)
     assert negative.returncode == 3, negative.stdout + negative.stderr
     negative_payload = json.loads(negative.stdout.splitlines()[-1])
     assert negative_payload["failed_constraint_ids"] == [constraint_id]
@@ -950,3 +951,70 @@ def test_explicit_approval_rejection_fails_actual_visual_path(tmp_path, monkeypa
     assert result["status"] == "FAIL"
     assert result["pending_decisions"] == []
     assert any(item["code"] == "DRAWING-VISUAL-FAILED" for item in result["errors"])
+
+
+def _write_stub_drawio_skill(root: Path, payload: dict, exit_code: int = 0) -> Path:
+    script = root / "scripts" / "validate.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(
+        "import json, sys\n"
+        f"print(json.dumps({payload!r}, ensure_ascii=False))\n"
+        f"raise SystemExit({exit_code})\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+@pytest.mark.parametrize(
+    ("findings", "raw_exit", "expected_passed", "expected_non_blocking"),
+    [
+        (
+            [{"code": "E-DANGLING-END", "severity": "error", "subject": "R1", "message": "dangling"}],
+            1,
+            False,
+            0,
+        ),
+        (
+            [{"code": "W-OVERLAP", "severity": "warning", "subject": "A,B", "message": "overlap"}],
+            0,
+            False,
+            0,
+        ),
+        (
+            [
+                {"code": "W-DECISION-EXIT", "severity": "warning", "subject": "S110", "message": "1 exit"},
+                {"code": "W-UPSTREAM-NEW-HINT", "severity": "warning", "subject": "S110", "message": "new hint"},
+            ],
+            0,
+            True,
+            2,
+        ),
+    ],
+)
+def test_drawio_lint_triages_upstream_warnings(
+    tmp_path, findings, raw_exit, expected_passed, expected_non_blocking
+):
+    verifier = load_module(VERIFIER, "patent_drawing_lint_triage")
+    errors = sum(1 for item in findings if item["severity"] == "error")
+    warnings = sum(1 for item in findings if item["severity"] == "warning")
+    stub = _write_stub_drawio_skill(
+        tmp_path / "stub-drawio-skill",
+        {"errors": errors, "warnings": warnings, "findings": findings},
+        exit_code=raw_exit,
+    )
+    drawing = tmp_path / "valid.drawio"
+    create_valid_drawio(drawing)
+    figure = basic_figure()
+    for item, kind in zip(figure["elements"], ("start_end", "decision", "step")):
+        item["kind"] = kind
+    result = verifier.verify_drawio(drawing, figure, restrained_policy(), stub)
+    assert result["passed"] is expected_passed
+    lint = result["drawio_skill_lint"]
+    assert lint["exit_code"] == (0 if expected_passed else lint["exit_code"])
+    if expected_passed:
+        assert lint["exit_code"] == 0
+        assert len(lint["non_blocking_warnings"]) == expected_non_blocking
+        assert not any(err["code"] == "DRAWING-LINT" for err in result["errors"])
+    else:
+        assert lint["exit_code"] != 0
+        assert any(err["code"] == "DRAWING-LINT" for err in result["errors"])

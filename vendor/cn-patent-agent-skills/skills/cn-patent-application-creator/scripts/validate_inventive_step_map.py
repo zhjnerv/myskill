@@ -19,7 +19,14 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+_REPO_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(_REPO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_REPO_SCRIPTS))
 from cn_drafting_io import DraftingOutputGuard  # noqa: E402
+from cn_patent_common.io_utils import (  # noqa: E402
+    FEATURE_CODE_RE,
+    feature_display_name as _feature_display_name,
+)
 from validate_claim_architecture import (  # noqa: E402
     claim_references,
     load_json,
@@ -37,7 +44,33 @@ REQUIRED_SOURCES = {"claims", "specification", "feature_ledger", "claim_architec
 FEATURE_ID_RE = re.compile(r"^F[0-9]{3}$")
 MAX_FEATURES = 15
 MAX_REFERENCES = 12
+MAX_SUBSET_EVALUATIONS = 50_000
 GRADE_ORDER = {"novelty_risk": 0, "weak": 1, "defensible": 2}
+
+
+def compute_minimal_defensible_sets(
+    fset: frozenset[str],
+    grade_fn: Any,
+    *,
+    max_evaluations: int = MAX_SUBSET_EVALUATIONS,
+) -> list[list[str]]:
+    """按集合大小递增搜索极小 defensible 特征集，命中后剪枝超集并施加评估预算。"""
+    ordered = sorted(fset)
+    minimal: list[frozenset[str]] = []
+    evaluations = 0
+    for size in range(1, len(ordered) + 1):
+        for combo in itertools.combinations(ordered, size):
+            sub = frozenset(combo)
+            if any(known < sub for known in minimal):
+                continue
+            evaluations += 1
+            if evaluations > max_evaluations:
+                raise InventiveStepMapError(
+                    f"最小 defensible 特征集搜索超过计算预算上限（{max_evaluations}）"
+                )
+            if grade_fn(sub)["grade"] == "defensible":
+                minimal.append(sub)
+    return sorted(sorted(s) for s in minimal)
 
 
 class InventiveStepMapError(ValueError):
@@ -133,6 +166,9 @@ def validate_map(
         if isinstance(feature, dict) and isinstance(feature.get("feature_id"), str):
             ledger_features[feature["feature_id"]] = feature
 
+    def feature_name(fid: str) -> str:
+        return _feature_display_name(ledger_features.get(fid))
+
     def feature_sites(fid: str) -> set[int]:
         sites = ledger_features.get(fid, {}).get("claim_sites") or []
         return {site.get("claim_number") for site in sites if isinstance(site, dict) and isinstance(site.get("claim_number"), int)}
@@ -185,9 +221,10 @@ def validate_map(
             error("ISM-CELL-002", fid, f"特征 {fid} 在台账中不是 distinguishing，不得进入地图")
         verdict = (feature.get("prior_art_status") or {}).get("verdict")
         if verdict in (None, "not_searched"):
+            fname = feature_name(fid)
             add_pending(_pending(
-                "inventive.feature_not_searched", "ISM-CELL-004", "ledger", fid,
-                f"特征 {fid} 尚无检索判定，地图按最坏情况处理",
+                "inventive.feature_not_searched", "ISM-CELL-004", "ledger", f"区别特征：{fname}",
+                f"区别特征「{fname}」尚无检索判定，地图按最坏情况处理",
                 "该特征视同被公知常识覆盖参与分级",
                 ["补做检索并回填台账", "确认按最坏情况评估"], ["grant_risk"], "attorney",
             ))
@@ -201,9 +238,10 @@ def validate_map(
                 if risk not in {"high", "medium", "low"} or not str(cell.get("evidence_type", "")).strip():
                     error("ISM-CELL-001", f"{fid}×{rid}", "COMMON_KNOWLEDGE 格子必须提供 common_knowledge_risk 与 evidence_type")
                 elif risk == "medium":
+                    fname = feature_name(fid)
                     add_pending(_pending(
-                        "inventive.common_knowledge_medium", "ISM-CK-MEDIUM", "ledger", fid,
-                        f"特征 {fid} 的公知常识风险被判为 medium，需要人工改判",
+                        "inventive.common_knowledge_medium", "ISM-CK-MEDIUM", "ledger", f"区别特征：{fname}",
+                        f"区别特征「{fname}」的公知常识风险被判为 medium，需要人工改判",
                         "按 high 参与分级（视同被公知常识覆盖）",
                         ["改判 high", "改判 low"], ["grant_risk"], "attorney",
                     ))
@@ -362,20 +400,16 @@ def validate_map(
             "review": review_block,
         })
         if fset:
-            defensible_subsets = [
-                frozenset(sub)
-                for size in range(1, len(fset) + 1)
-                for sub in itertools.combinations(sorted(fset), size)
-                if grade_feature_set(frozenset(sub))["grade"] == "defensible"
-            ]
-            minimal = [s for s in defensible_subsets if not any(o < s for o in defensible_subsets)]
-            minimal_sets[label] = sorted(sorted(s) for s in minimal)
+            minimal_sets[label] = compute_minimal_defensible_sets(fset, grade_feature_set)
+            minimal = [frozenset(s) for s in minimal_sets[label]]
             if len(claim_set) == 2 and claim_set[0] == 1 and isinstance(core_point, dict):
                 registered = set(core_point.get("feature_ids") or [])
                 if registered and not any(registered == set(s) for s in minimal):
+                    registered_names = [feature_name(fid) for fid in sorted(registered)]
+                    minimal_names = [[feature_name(fid) for fid in group] for group in minimal_sets[label]]
                     add_pending(_pending(
                         "inventive.core_point_not_minimal", "ISM-CORE", "claim", "权利要求2",
-                        f"架构合同登记的核心特征集 {sorted(registered)} 不是使 [1,2] 达到 defensible 的最小特征集之一；复算最小集合：{minimal_sets[label]}",
+                        f"架构合同登记的核心特征集 {registered_names} 不是使 [1,2] 达到 defensible 的最小特征集之一；复算最小集合：{minimal_names}",
                         "沿用架构合同登记的核心特征集",
                         ["按复算最小集合更新 core_protection_point", "确认保留当前登记"], ["grant_risk", "protection_scope"], "attorney",
                     ))

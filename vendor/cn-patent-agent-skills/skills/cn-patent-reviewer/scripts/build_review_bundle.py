@@ -33,6 +33,16 @@ from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILLS_ROOT = SCRIPT_DIR.parents[1]
+_REPO_SCRIPTS = SCRIPT_DIR.parents[2] / "scripts"
+if str(_REPO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_REPO_SCRIPTS))
+from cn_patent_common.io_utils import (  # noqa: E402
+    canonical_json as _canonical_json,
+    collection_digest as _collection_digest,
+    resolve_under as _resolve_under,
+    sha256_bytes as _sha256_bytes,
+    stable_id as _stable_id,
+)
 
 PREPARE_INPUT_SCHEMA = "cn-patent-review-prepare-input/v2"
 PREPARE_MANIFEST_SCHEMA = "cn-patent-review-prepare-manifest/v2"
@@ -94,21 +104,19 @@ cn_contract = load_module("cn_contract", SCRIPT_DIR / "cn_contract.py")
 
 
 def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+    return _sha256_bytes(data)
 
 
 def canonical_json(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return _canonical_json(value)
 
 
 def stable_id(prefix: str, *parts: str) -> str:
-    digest = hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()[:20]
-    return f"{prefix}-{digest}"
+    return _stable_id(prefix, *parts)
 
 
 def collection_digest(items: list[dict[str, Any]]) -> str:
-    material = sorted((item["artifact_id"], item["sha256"]) for item in items)
-    return sha256_bytes(canonical_json(material))
+    return _collection_digest(items)
 
 
 def evidence_digest(report: dict[str, Any]) -> str:
@@ -144,16 +152,12 @@ def read_json(path: Path, limit: int, label: str) -> tuple[bytes, Any]:
 
 def resolve_under(base: Path, raw_path: str, label: str) -> Path:
     """把声明路径解析到 base 之下，拒绝越界引用。"""
-
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        raise OrchestrationError(f"{label} 必须是非空路径字符串")
-    candidate = Path(raw_path)
-    resolved = candidate.resolve() if candidate.is_absolute() else (base / candidate).resolve()
     try:
-        resolved.relative_to(base)
-    except ValueError as exc:
-        raise OrchestrationError(f"{label} 越出输入目录：{raw_path}") from exc
-    return resolved
+        return _resolve_under(base, raw_path, label, error_cls=OrchestrationError)
+    except OrchestrationError as exc:
+        if "必须位于目录内" in str(exc):
+            raise OrchestrationError(f"{label} 越出输入目录：{raw_path}") from exc
+        raise
 
 
 def make_artifact(artifact_id: str, path: Path | str, raw: bytes, media_type: str) -> dict[str, Any]:

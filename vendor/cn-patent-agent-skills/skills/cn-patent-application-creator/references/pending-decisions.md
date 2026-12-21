@@ -6,23 +6,23 @@
 
 材料没有写明公开或优先权时，不生成这类待决。用户自己写明已公开或要主张优先权，才保留对应问题。CNIPA 官方库人工检索未完成只留一条流程待决。权利要求、说明书或其他事项里不要再写“CNIPA未检索”，也不要据此再写一遍新颖性、创造性不能下结论。权项问题必须只看该段文字就能决定是否保留该权项。
 
-人读和人改的文件只有一份：与最终专利申请文件放在同一目录的 `待决文件.md`。审稿版 docx 里的黄底标记继续保留，二者同时存在。
+人读和人改的文件只有一份：与最终专利申请文件放在同一目录的 `待决文件.md`。审稿版 docx 里对应的待决内容以 Word 审阅批注形式存在（默认批注人 `Mr.Smith`），两者同步维护；待决文本一律使用区别特征名称，不暴露 `F000` 这类内部代码。
 
 三份 JSON 的机读结构：`references/pending-decisions-schema-v1.json`（汇总清单）、`references/pending-resolutions-schema-v1.json`（人工回读）、`references/pending-application-evidence-schema-v1.json`（落实证据）。
 
 ## 三种载体
 
 1. **JSON**（`pending-decisions.json`，[`cn-patent-pending-decisions/v1`](pending-decisions-schema-v1.json)）
-   机器汇总。`decisions` 只放仍要在审稿版插注的事项，字段与旧消费者兼容。人的决定写入并列的 `resolutions`，但已决定不等于已落实：
+   机器汇总。`decisions` 只放仍要在审稿版挂批注的事项，字段与旧消费者兼容。人的决定写入并列的 `resolutions`，但已决定不等于已落实：
    - `resolved`：人写下了可以执行的决定，包括采纳默认、选中备选或修改指示。
    - `applied`：这件事可以收掉。采纳默认时，内容指纹没变，而且已采用默认仍是当前稿做法。选中备选或写下修改指示时，必须另有[落实证据](pending-application-evidence-schema-v1.json)。证据把案号、决定、内容版本和当前源稿哈希绑在一起，只证明声明指向这些字节，不证明文字已经在语义上改入文书。
    没有落实证据的选择和指示仍留在 `decisions`。不要把这份 JSON 交给人当待决清单来改。
 2. **`待决文件.md`**
-   必须用 `--docx` 指向最终申请文件。脚本只把这份 Markdown 写到该 docx 的同目录，文件名固定，不能改成别的清单名。`--allow-detached` 只给测试用。
-3. **审稿版中的待决段**
-   只在组装审稿版时插入，不写进源稿。`assemble_application_docx.py --copy review --pending-decisions` 读取 `pending-decisions.json`，在对应位置另起一段黄底说明。这一段必须同时写出位置、问题、当前稿已经采用的做法和全部备选。审稿人只看这一段就能选择，不必打开 `待决文件.md`、审查报告或其他来源，也不必对照 `Dnnn`。正文不写编号。
-   `claim`、`specification`、`abstract` 紧跟对应段落。摘要一级标题上残留的旧编号 `【待决-Dnnn】` 仍并入摘要正文。`application` 能对应到某项权利要求或说明书标题时，放在该处；其余 `application`，以及 `process`、`ledger`、`drawing`、`review` 中不能对应到具体权利要求的，放在权利要求书这一节的开头。问题里写明了权利要求项号的台账或审查事项，也紧跟该项。
-   问题、当前稿做法或备选缺失，或这些文字里再嵌套 `【】`，组装直接失败。`dc:title` 和默认文件名去掉待决内容。提交版不插入这些段，并剥离源稿里残留的 `【待决-Dnnn】` 和完整的 `【待决】…【/待决】`。组装器不读 `待决文件.md`，所以改 Markdown 不会自动改 docx。
+   必须用 `--docx` 指向最终申请文件。脚本只把这份 Markdown 写到该 docx 的同目录，文件名固定，不能改成别的清单名。`--allow-detached` 只给测试用。可传入 `--feature-ledger` 自动把上游报告里的 `F000` 内部代码替换为区别特征名称；若仍残留未映射代码则拒绝退出码 3。
+3. **审稿版中的 Word 审阅批注**
+   只在组装审稿版时写入，不写进源稿，也不改变正文排版与分页。`assemble_application_docx.py --copy review --pending-decisions` 读取 `pending-decisions.json`，在对应段落挂载标准 OOXML 审阅批注（默认批注人 `Mr.Smith`，可通过 `--comment-author` 覆写）。每条批注必须同时写出位置、问题、当前稿已经采用的做法和全部备选。审稿人只看批注就能选择，不必打开 `待决文件.md`、审查报告或其他来源，也不必对照 `Dnnn`。批注不写编号，也不得包含 `F000` 特征代码。
+   `claim`、`specification`、`abstract` 挂载到对应段落。摘要一级标题上残留的旧编号 `【待决-Dnnn】` 仍并入摘要正文。`application` 能对应到某项权利要求或说明书标题时，挂载到该处；其余 `application`，以及 `process`、`ledger`、`drawing`、`review` 中不能对应到具体权利要求的，挂载到权利要求1首段。问题里写明了权利要求项号的台账或审查事项，也挂载到该项。
+   问题、当前稿做法或备选缺失，这些文字里再嵌套 `【】`，或含裸露 `F\d{3}` 代码，组装直接失败。`dc:title` 和默认文件名去掉待决内容。提交版不写入任何审阅批注，并剥离源稿里残留的 `【待决-Dnnn】` 和完整的 `【待决】…【/待决】`。组装器不读 `待决文件.md`，所以改 Markdown 不会自动改 docx。
 
 ## 人怎么改
 

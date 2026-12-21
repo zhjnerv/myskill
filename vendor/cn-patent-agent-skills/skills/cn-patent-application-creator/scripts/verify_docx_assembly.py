@@ -250,6 +250,35 @@ R_ID = "{" + R_NS + "}id"
 ABSTRACT_FIGURE_RE = re.compile(r"摘要附图：图\s*(\d+)")
 CAPTION_RE = re.compile(r"图\s*(\d+)\s*$")
 PACKAGE_UNREADABLE = {"DOCX-PACKAGE-ZIP", "DOCX-PACKAGE-CRC", "DOCX-PACKAGE-MISSING"}
+FEATURE_CODE_RE = re.compile(r"(?<![A-Za-z0-9_])F\d{3}(?![A-Za-z0-9_])")
+DEFAULT_COMMENT_AUTHOR = "Mr.Smith"
+
+
+def _parse_word_comments(comments_bytes: bytes | None) -> list[dict[str, str]]:
+    if not comments_bytes:
+        return []
+    root = ET.fromstring(comments_bytes)
+    comments: list[dict[str, str]] = []
+    for elem in root.findall(W + "comment"):
+        text = "".join(node.text or "" for node in elem.iter(W + "t"))
+        comments.append({
+            "id": elem.get(W + "id") or "",
+            "author": elem.get(W + "author") or "",
+            "text": text,
+        })
+    return comments
+
+
+def _comment_reference_ids(document_text: str) -> set[str]:
+    try:
+        root = ET.fromstring(document_text.encode("utf-8"))
+    except ET.ParseError:
+        return set()
+    return {
+        elem.get(W + "id") or ""
+        for elem in root.iter(W + "commentReference")
+        if elem.get(W + "id") is not None
+    }
 
 
 def package_is_unreadable(errors: list[dict[str, str]]) -> bool:
@@ -447,7 +476,14 @@ def _document_plain_text(document_xml: str) -> str:
     return "".join(html.unescape(part) for part in parts)
 
 
-def check_pending_marks(path: Path, copy_kind: str, pending_marks: list | None, errors: list[dict[str, str]]) -> None:
+def check_pending_marks(
+    path: Path,
+    copy_kind: str,
+    pending_marks: list | None,
+    errors: list[dict[str, str]],
+    *,
+    expected_author: str | None = None,
+) -> None:
     if pending_marks is None:
         pending_marks = []
     try:
@@ -455,12 +491,20 @@ def check_pending_marks(path: Path, copy_kind: str, pending_marks: list | None, 
             names = set(archive.namelist())
             document_text = archive.read("word/document.xml").decode("utf-8") if "word/document.xml" in names else ""
             core_text = archive.read("docProps/core.xml").decode("utf-8") if "docProps/core.xml" in names else ""
+            comments_bytes = archive.read("word/comments.xml") if "word/comments.xml" in names else None
     except BadZipFile:
         if not any(item.get("code") == "DOCX-PACKAGE-ZIP" for item in errors):
             errors.append({"code": "DOCX-PACKAGE-ZIP", "message": "输出文件不是有效 DOCX ZIP 包，已停止检查待决标记"})
         return
     except (OSError, UnicodeError, KeyError):
         return
+
+    try:
+        comments = _parse_word_comments(comments_bytes)
+    except ET.ParseError as exc:
+        errors.append({"code": "DOCX-PENDING-COMMENTS", "message": f"word/comments.xml 不是有效 XML：{exc}"})
+        return
+    referenced_ids = _comment_reference_ids(document_text)
 
     document_plain = _document_plain_text(document_text)
     title_match = re.search(r"<dc:title[^>]*>(.*?)</dc:title>", core_text, re.DOTALL)
@@ -473,33 +517,70 @@ def check_pending_marks(path: Path, copy_kind: str, pending_marks: list | None, 
             errors.append({"code": "DOCX-PENDING-MARKS", "message": "提交副本存在残缺待决标记"})
         if re.search(r'<w:highlight[^>]*w:val="yellow"[^>]*>', document_text):
             errors.append({"code": "DOCX-PENDING-MARKS", "message": "提交副本存在黄色高亮"})
+        if comments or referenced_ids:
+            errors.append({"code": "DOCX-PENDING-COMMENTS", "message": "提交副本不得包含审阅批注"})
     elif copy_kind == "review":
+        for comment in comments:
+            if FEATURE_CODE_RE.search(comment["text"]):
+                errors.append({
+                    "code": "DOCX-PENDING-FEATURE-CODE",
+                    "message": f"审阅批注（id={comment['id']}）包含区别特征代码，请改用区别特征名称",
+                })
         for pm in pending_marks:
             if not isinstance(pm, dict):
                 continue
             question = pm.get("question")
             if isinstance(question, str) and question.strip():
-                missing: list[str] = []
-                if question not in document_plain:
-                    missing.append("问题")
+                label = pm.get("id") or "未编号"
                 adopted = pm.get("adopted_default")
-                if not isinstance(adopted, str) or not adopted.strip() or adopted not in document_plain:
-                    missing.append("当前稿做法")
                 options = pm.get("options")
+                author = pm.get("author") or expected_author or DEFAULT_COMMENT_AUTHOR
+                fields_to_check = [question, str(pm.get("location") or ""), str(adopted or "")]
+                if isinstance(options, list):
+                    fields_to_check.extend(str(opt) for opt in options)
+                if any(FEATURE_CODE_RE.search(field) for field in fields_to_check):
+                    errors.append({
+                        "code": "DOCX-PENDING-FEATURE-CODE",
+                        "message": f"待决项 {label} 含区别特征代码，请改用区别特征名称",
+                    })
+                if "【待决】" in document_plain or "【/待决】" in document_plain:
+                    errors.append({
+                        "code": "DOCX-PENDING-MARKS",
+                        "message": f"客户审稿版（{label}）仍把待决段写入正文，应改为 Word 审阅批注",
+                    })
+                matched = None
+                for comment in comments:
+                    if question not in comment["text"]:
+                        continue
+                    if comment["id"] not in referenced_ids:
+                        continue
+                    matched = comment
+                    break
+                if matched is None:
+                    errors.append({
+                        "code": "DOCX-PENDING-COMMENTS",
+                        "message": f"客户审稿版缺少与待决项 {label} 对应的已引用 Word 审阅批注",
+                    })
+                    continue
+                missing: list[str] = []
+                if not isinstance(adopted, str) or not adopted.strip() or adopted not in matched["text"]:
+                    missing.append("当前稿做法")
                 if not isinstance(options, list) or not options:
                     missing.append("备选")
                 else:
                     for option in options:
-                        if not isinstance(option, str) or not option.strip() or option not in document_plain:
+                        if not isinstance(option, str) or not option.strip() or option not in matched["text"]:
                             missing.append("备选")
                             break
-                if "【/待决】" not in document_plain:
-                    missing.append("结束标记")
                 if missing:
-                    label = pm.get("id") or "未编号"
                     errors.append({
                         "code": "DOCX-PENDING-MARKS",
-                        "message": f"客户审稿版的待决说明不完整（{label}）：缺少{'、'.join(dict.fromkeys(missing))}",
+                        "message": f"客户审稿版批注不完整（{label}）：缺少{'、'.join(dict.fromkeys(missing))}",
+                    })
+                if matched["author"] != author:
+                    errors.append({
+                        "code": "DOCX-PENDING-COMMENTS",
+                        "message": f"客户审稿版批注（{label}）作者不符：期望 {author}，实际 {matched['author']}",
                     })
                 continue
             pm_id = pm.get("id")
@@ -547,7 +628,13 @@ def verify(report_path: Path) -> dict[str, Any]:
         output_readable = not package_is_unreadable(errors)
         copy_kind = report.get("copy_kind")
         if copy_kind in {"review", "submission"} and output_readable:
-            check_pending_marks(output_path, copy_kind, report.get("pending_marks"), errors)
+            check_pending_marks(
+                output_path,
+                copy_kind,
+                report.get("pending_marks"),
+                errors,
+                expected_author=report.get("comment_author"),
+            )
     inputs = report.get("inputs") or {}
     check_file(inputs.get("template"), inputs.get("template_sha256"), "template")
     artifacts = inputs.get("artifacts")

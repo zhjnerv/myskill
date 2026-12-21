@@ -49,15 +49,22 @@ $cn-patent-workflow 根据当前代码仓库起草一套中国发明专利申请
 
 ## 其他 Agent 使用
 
-把仓库放到任意固定目录，让 Agent 能读取其中的 `skills/*/SKILL.md`，并设置运行根目录：
+使用通用安装器可将运行时与七个 Skill 一键安装到 Codex、Claude、Agents、Gemini 或任意自定义宿主目录：
+
+```bash
+python3 scripts/install_skills.py --target claude
+# 或 --target agents / --target gemini / --target custom --home /path/to/host
+```
+
+也可把仓库放到任意固定目录，让 Agent 能读取其中的 `skills/*/SKILL.md`，并设置运行根目录：
 
 ```bash
 export CN_PATENT_AGENT_SKILLS_ROOT=/path/to/cn-patent-agent-skills
 ```
 
-Agent 只需先加载入口 `skills/cn-patent-workflow/SKILL.md`。根目录变量优先于历史兼容变量；脚本运行时使用仓库自带的 `scripts/run_python.py`，涉及 DOCX 时使用安装环境或仓库 `.venv` 的解释器。
+Agent 只需先加载入口 `skills/cn-patent-workflow/SKILL.md`。根目录变量优先于历史兼容变量；脚本运行时使用仓库自带的 `scripts/run_python.py`，涉及 DOCX/图像时使用安装环境或仓库 `.venv` 的解释器。
 
-`scripts/run_python.py` 只调用安装环境里的解释器（`.venv/bin/python` 或 Windows 的 `.venv\Scripts\python.exe`），它自己不做降级。仓库里遗留的 `.venv`（若有）可能是其他平台的旧环境，此时所有 Skills 命令会以退出码 3 停止。先按上面的一键安装重建运行环境，或直接把命令里的 `"$ROOT/scripts/run_python.py"` 换成当前解释器，再运行同一脚本。
+`scripts/run_python.py` 默认只调用可用的安装环境解释器（`.venv/bin/python` 或 Windows 的 `.venv\Scripts\python.exe`）。仓库里遗留的 `.venv`（若有）可能是其他平台的旧环境，此时默认以退出码 3 停止；重建环境后即可恢复，或对纯标准库脚本显式传入 `--allow-system-python` / 设置 `CN_PATENT_ALLOW_SYSTEM_PYTHON=1` 启用 Python 3.10+ 回退。
 
 支持插件清单的宿主也可以直接读取 `.codex-plugin/plugin.json` 或 `.claude-plugin/plugin.json`。仓库不依赖特定宿主的 MCP Server、命令系统或模型供应商。
 
@@ -217,5 +224,5 @@ skills/cn-patent-diagram-generator/references/drawing-terminology.md
 - 用户修改的 Draw.io 范例只传递紧凑布局和视觉规则；正式图须从原始母版安全重建，恢复真实关系端点和原生线条文字，禁止传播手工断连、自连接或独立标签。
 - 新案件使用 `cn-patent-feature-ledger/v2`、`cn-patent-claim-architecture/v1`、`cn-patent-drawing-brief/v4` 和 `cn-patent-drawing-visual-review/v2`；存在用户范例时增加已批准的 `cn-patent-drawing-style-brief/v1`。
 - 区别特征按六种形态（耦合/时序条件/绑定/参数配比/反默认/失败驱动）发现并通过抽象层级测试；权 1 攻防按换特征→重述问题→降层级→加特征顺序，不得直接加字。
-- 进入撰写后流程不因判断题停止：检索/范本/IPC/复核/公知常识等待决事项按保守默认继续并写入 `cn-patent-pending-decisions/v1` 与最终申请文件同目录的 `待决文件.md`。人可以直接改这份文件；第二轮读取决定和标注后再改申请文件。审稿版 DOCX 在对应位置黄底写出问题、当前稿做法和备选，不靠编号去翻其他文件；提交副本不带这些内容。只有产物无效或不安全的门保留硬阻断。
+- 进入撰写后流程不因判断题停止：检索/范本/IPC/复核/公知常识等待决事项按保守默认继续并写入 `cn-patent-pending-decisions/v1` 与最终申请文件同目录的 `待决文件.md`。人可以直接改这份文件；第二轮读取决定和标注后再改申请文件。审稿版 DOCX 在对应段落以 Word 审阅批注（默认批注人 `Mr.Smith`，支持 `--comment-author`）写出问题、当前稿做法和备选，不含 `Dnnn` 或 `F000` 特征代码，不破坏正文排版；提交副本不带批注或任何待决标记。只有产物无效或不安全的门保留硬阻断。
 - 创造性防御地图 `cn-patent-inventive-step-map/v1`：区别特征 × 对比文件（含公知常识虚拟条目）矩阵，复算凑齐全部区别特征所需最少对比文件数、作用一致性与说明书可定位的耦合证据，按 novelty_risk / weak / defensible 分级；权 1 允许 weak，权 1+2 须 defensible，核心保护点须为最小 defensible 特征集。

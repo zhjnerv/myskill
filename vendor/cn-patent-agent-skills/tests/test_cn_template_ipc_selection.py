@@ -660,3 +660,47 @@ def test_pending_can_exclude_stale_template_evidence(tmp_path):
     assert report["blocks"] == []
     pending = next(item for item in report["pending_decisions"] if item["key"] == "template.selection_pending")
     assert pending["adopted_default"] == "尚未检索到范本，用默认起草策略"
+
+
+def test_external_multidomain_search_glossary_and_override(tmp_path):
+    """外置检索词表覆盖机械/农林/材料领域，且支持 --glossary 自定义覆盖。"""
+    generator = ROOT / "skills/cn-patent-application-creator/scripts/generate_search_query.py"
+    features = tmp_path / "features.json"
+    features.write_text(
+        json.dumps(
+            {
+                "field": "坚果开壳加工装备",
+                "technical_problem": "切缝残留连接部按压断裂不稳定",
+                "technical_solution": "弹性变形夹持壳体定位",
+                "key_components": ["坚果", "壳体", "切缝", "残留"],
+                "ipc_codes": ["A23N5/00"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "search-query.json"
+    res = _run(generator, "--features", str(features), "--output", str(out))
+    assert res.returncode == 0, res.stderr
+    manifest = json.loads(out.read_text(encoding="utf-8"))
+    en = set(manifest["keywords"]["keywords_en"])
+    assert {"nut", "housing", "slit", "elastic deformation"} <= en
+    assert "A23N5/00" in manifest["classifications"]["ipc_codes"]
+
+    custom = tmp_path / "custom-glossary.json"
+    custom.write_text(
+        json.dumps(
+            {
+                "term_glossary": {"切缝": ["custom kerf"]},
+                "field_classifications": {"坚果": {"cpc": ["A23N99"], "ipc": ["A23N99"]}},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    out2 = tmp_path / "search-query-custom.json"
+    res2 = _run(generator, "--features", str(features), "--glossary", str(custom), "--output", str(out2))
+    assert res2.returncode == 0, res2.stderr
+    manifest2 = json.loads(out2.read_text(encoding="utf-8"))
+    assert "custom kerf" in manifest2["keywords"]["keywords_en"]
+    assert "A23N99" in manifest2["classifications"]["ipc_codes"]

@@ -47,7 +47,7 @@ ROOT="${CN_PATENT_AGENT_SKILLS_ROOT:-${CN_PATENT_CREATOR_ROOT:-${CLAUDE_PATENT_C
 
 ## 动手前的计划
 
-脚本清单里三个模块不单独运行，由其他脚本 import：`scripts/cn_drafting_io.py`（输入边界与原子写）、`scripts/pending_file.py`（待决文件读写）、`scripts/template_style_contract.py`（风格合同校验）。其余脚本都有独立 CLI，命令在对应阶段给出。
+脚本清单里五个模块不单独运行，由其他脚本 import：`scripts/cn_drafting_io.py`（输入边界与原子写）、`scripts/pending_file.py`（待决文件读写）、`scripts/template_style_contract.py`（风格合同校验）、`scripts/docx_omml_math.py`（OMML 公式编译）、`scripts/docx_markdown_parser.py`（四文书 Markdown 解析与表格/结构校验）。需要预填重型合同时，可先调用 `scripts/scaffold_contracts.py {ledger,architecture,inventive-map,drawing-brief}` 生成绑定当前哈希的 JSON 骨架，再补全语义字段。其余脚本都有独立 CLI，命令在对应阶段给出。
 
 完整战役开始前，先按 `$ROOT/skills/cn-patent-workflow/references/workflow-plan.md` 在案件目录生成 `full-application` 计划，把全部步骤按顺序告诉用户，再进入阶段 0。每走完一步立刻回写。目录里已有计划时，只从 `workflow_plan.py next` 给出的步骤继续；进行中的步骤要重做，不要另起一份对话清单。
 
@@ -202,7 +202,7 @@ python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-reviewer/scripts/v
 必须跑两支独立红队：一支攻击权利要求的保护范围与创造性，一支攻击组装好的文件包（形式、支持、附图、DOCX）。攻击清单、常见漏攻项与处置规则见 `references/red-team-and-packaging.md`。报告使用 `cn-patent-red-team-report/v1`，由 `scripts/validate_red_team_report.py` 对照权利要求书、说明书、摘要、附图四份字节复核。结果只允许「攻击奏效 / 攻击未奏效 / 证据不足」；只有「攻击奏效」记 `RETURN_TO_DRAFTING` 并打回撰写。待决项放在同一报告的 `pending_decisions`，形状必须能被 `collect_pending_decisions.py` 直接读取。不要手写补丁报告，也不要给审查合同另加字段。权项待决只问这一项本身是否保留，不要附带“CNIPA 未检索”。
 ## 阶段 6——打包
 
-先汇总待决事项，再出两种副本。判断题不让流程停下：各脚本采用保守默认，并在 `pending_decisions` 留痕。汇总时删掉材料未写明的公开和优先权问题。CNIPA 人工检索未完成只保留 `search.cnipa_manual_search_pending_authorization` 这一条；其他问题里重复的“CNIPA未检索”，以及据此写的“新颖性、创造性不能下结论”，一并删掉。打包前用 `collect_pending_decisions.py --docx <最终申请文件.docx>` 汇总；人可读的清单仍是该 docx 同目录的 `待决文件.md`。审稿版不把编号插进正文，而是在对应位置直接写入可独立决定的黄底段落：问题、当前稿做法和全部备选都在这一段里，不用再打开其他文件。源稿和审查包不写这段，提交版不插入并继续剥离残留标记。交付范围和打包门禁见 `references/red-team-and-packaging.md`，回读规则见 `references/pending-decisions.md`。
+先汇总待决事项，再出两种副本。判断题不让流程停下：各脚本采用保守默认，并在 `pending_decisions` 留痕。汇总时删掉材料未写明的公开和优先权问题。CNIPA 人工检索未完成只保留 `search.cnipa_manual_search_pending_authorization` 这一条；其他问题里重复的“CNIPA未检索”，以及据此写的“新颖性、创造性不能下结论”，一并删掉。打包前用 `collect_pending_decisions.py --docx <最终申请文件.docx>`（可传 `--feature-ledger` 替换内部特征代码）汇总；人可读的清单仍是该 docx 同目录的 `待决文件.md`。审稿版不把编号或待决段插进正文，而是在对应段落挂载可独立决定的 Word 审阅批注（默认批注人 `Mr.Smith`）：问题、当前稿做法和全部备选都在批注里，不使用 `F000` 特征代码，也不用再打开其他文件。源稿和审查包不写这些内容，提交版不写批注并继续剥离残留标记。交付范围和打包门禁见 `references/red-team-and-packaging.md`，回读规则见 `references/pending-decisions.md`。
 ### Word 模板组装（用户要求单一 Word 文件时）
 
 用户要求单一 Word 文件时，读取 `references/docx-assembly.md`（含阶段 6 组装门禁、待决标记与两种副本）并运行 `scripts/assemble_application_docx.py`。默认模板是仓库根目录 `模版.docx`，不读取案件目录的 `输出模版.docx`；只有显式 `--template` 才替换。随后必须运行 `scripts/verify_docx_assembly.py`，附图属于交付范围时再运行 `cn-patent-diagram-generator/scripts/verify_drawing_docx_delivery.py`。DOCX 是交付容器，不是第五类法定技术文书。

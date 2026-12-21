@@ -841,3 +841,61 @@ def test_choice_record_survives_regeneration_while_unapplied(tmp_path):
         assert "选择：删除权利要求2" in markdown
         assert "失效决定" not in markdown
         assert source.read_bytes() == original
+
+
+def test_collect_replaces_and_rejects_feature_codes(tmp_path):
+    """汇总器把待决文案中的 F000 替换成区别特征名称；未映射的 F000 拒绝退出码 3。"""
+    docx = tmp_path / "申请文件.docx"
+    ledger = tmp_path / "feature-ledger.json"
+    ledger.write_text(
+        json.dumps(
+            {
+                "schema_id": "cn-patent-feature-ledger/v2",
+                "features": [
+                    {"feature_id": "F001", "name": "双标识绑定机制", "statement": "绑定请求标识与会话标识"},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    item = _decision("ledger.effect", "ledger", "区别特征：F001", "区别特征 F001 是否补充技术效果？")
+    report_path = tmp_path / "report.json"
+    report_path.write_text(
+        json.dumps({"tool_id": "t1", "pending_decisions": [item]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "pending.json"
+    # 未提供台账映射时，裸露 F001 必须拒绝
+    bad = subprocess.run(
+        [
+            sys.executable, "skills/cn-patent-application-creator/scripts/collect_pending_decisions.py",
+            "--case-dir", str(tmp_path),
+            "--report", str(report_path),
+            "--docx", str(docx),
+            "--output", str(out_json),
+        ],
+        capture_output=True, text=True,
+    )
+    assert bad.returncode == 3
+    assert "区别特征代码" in bad.stderr
+
+    # 提供台账映射后自动替换成人类可读名称
+    ok = subprocess.run(
+        [
+            sys.executable, "skills/cn-patent-application-creator/scripts/collect_pending_decisions.py",
+            "--case-dir", str(tmp_path),
+            "--report", str(report_path),
+            "--feature-ledger", str(ledger),
+            "--docx", str(docx),
+            "--output", str(out_json),
+        ],
+        capture_output=True, text=True,
+    )
+    assert ok.returncode == 0, ok.stderr
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert len(payload["decisions"]) == 1
+    d = payload["decisions"][0]
+    assert "F001" not in json.dumps(d, ensure_ascii=False)
+    assert "双标识绑定机制" in d["question"]
+    assert "双标识绑定机制" in d["target"]["locator"]

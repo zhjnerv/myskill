@@ -4,14 +4,9 @@
 输入目录约定包含：权利要求书.md、说明书.md、说明书摘要.md、说明书附图.md
 以及说明书附图目录。输出沿用模板的样式、分节、页眉、页脚、行号和页码设置。
 
-公式支持两种来源：
-1. 推荐：Markdown 行内 ``$...$``、独立 ``$$...$$`` 或 ``math`` 代码块；
-2. 兼容：独立成段且含等号的线性公式，例如 ``ED_CT=Q_CT×C_CT(P,a)``。
-
-公式直接生成 Office Math Markup Language（OMML）结构，在 Linux、macOS 和
-Windows 上均为可编辑的 Word 原生公式；禁止把普通字符排版冒充为公式。默认交付
-只执行 DOCX 结构化校验；仅当用户明确要求视觉检查时，才在 Windows 使用 Word、
-在 Linux/macOS 使用 LibreOffice 导出 PDF，并调用 pdftoppm 生成逐页 PNG。
+公式编译逻辑位于同目录 ``docx_omml_math.py``；四文书 Markdown 解析与结构校验位于
+同目录 ``docx_markdown_parser.py``。本模块负责 Word 模板装配、审阅批注、校验与按需导出，
+并保留原有公开符号导入兼容性。
 """
 
 from __future__ import annotations
@@ -24,13 +19,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
 from contextlib import suppress
 from copy import deepcopy
-from dataclasses import dataclass
 from datetime import datetime
-from hashlib import sha256
 from pathlib import Path
+from typing import Any
 from zipfile import ZipFile
 
 try:
@@ -52,344 +45,86 @@ try:
 except ImportError as exc:  # pragma: no cover - 项目依赖缺失路径
     raise SystemExit("缺少 Pillow；请先安装项目依赖。") from exc
 
+_THIS_DIR = Path(__file__).resolve().parent
+_REPO_SCRIPTS = _THIS_DIR.parents[2] / "scripts"
+for _extra in (str(_THIS_DIR), str(_REPO_SCRIPTS)):
+    if _extra not in sys.path:
+        sys.path.insert(0, _extra)
+
+from cn_patent_common.io_utils import FEATURE_CODE_RE, sha256_file as file_sha256  # noqa: E402
+from docx_markdown_parser import (  # noqa: E402,F401
+    CLAIM_STEP_RE,
+    FIGURE_CITATION_RE,
+    FIGURE_DESCRIPTION_RE,
+    PENDING_BLOCK_RE,
+    PENDING_MARK_RE,
+    SPEC_PARAGRAPH_NUMBER_RE,
+    FigureSpec,
+    SpecItem,
+    classify_spec_block as _classify_spec_block,
+    markdown_blocks,
+    parse_abstract,
+    parse_claims,
+    parse_figures,
+    parse_specification as _parse_specification,
+    read_text,
+    resolve_figure_path,
+    split_claim_paragraphs,
+    validate_specification_structure,
+)
+from docx_omml_math import (  # noqa: E402,F401
+    CJK_RE,
+    DISPLAY_FORMULA_RE,
+    FORMULA_TOKEN_RE,
+    IDENTIFIER_RE,
+    INLINE_EQUATION_RE,
+    INLINE_EXPLICIT_RE,
+    LATEX_LITERAL_ESCAPES,
+    LATEX_MACRO_RE,
+    LATEX_OPERATOR_NAME_MACROS,
+    LATEX_RESIDUAL_RE,
+    LATEX_SYMBOL_MACROS,
+    FormulaNode,
+    FormulaParser,
+    MathRegistry,
+    MathSpec,
+    _math_container,
+    _math_element,
+    _math_run,
+    _replace_latex_macro,
+    append_omath,
+    build_omath,
+    collect_math_symbols,
+    extract_function_calls,
+    looks_like_display_formula,
+    normalize_formula,
+    render_formula_node,
+    tokenize_inline_math,
+)
 
 EXPECTED_HEADERS = ["权利要求书", "说明书", "说明书附图", "说明书摘要", "摘要附图"]
 REQUIRED_PARAGRAPH_STYLES = ["Normal (Web)", "Title", "Heading 1", "正文2", "附图图号"]
 REQUIRED_CHARACTER_STYLE = "Strong"  # 中文 Word 界面显示为“要点”
 REPORT_SCHEMA = "cn-patent-docx-assembly/v2"
 PROJECT_TEMPLATE_NAME = "模版.docx"
+DEFAULT_COMMENT_AUTHOR = "Mr.Smith"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-CJK_RE = re.compile(r"[\u3400-\u9fff]")
-DISPLAY_FORMULA_RE = re.compile(r"=")
-INLINE_EXPLICIT_RE = re.compile(r"\$([^$\n]+)\$")
-SPEC_PARAGRAPH_NUMBER_RE = re.compile(r"^\[\d{4}\]\s*")
-CLAIM_STEP_RE = re.compile(r"(?=S\d{3}\s*[：:])")
-FIGURE_DESCRIPTION_RE = re.compile(r"^图\s*(\d+)\s*(?:为|是).+图[。.]$")
-FIGURE_CITATION_RE = re.compile(r"(?:如|参见|结合)图\s*(\d+)\s*(?:所示|可见)?|图\s*(\d+)\s*(?:所示|中)")
-PENDING_MARK_RE = re.compile(r"【待决-D(\d{3})】")
-PENDING_BLOCK_RE = re.compile(r"【待决】.*?【/待决】", re.DOTALL)
-INLINE_EQUATION_RE = re.compile(
-    r"(?<![A-Za-z0-9_])"
-    r"[A-Za-z][A-Za-z0-9_]*(?:_(?:[A-Za-z0-9]+|\([A-Za-z0-9+\-]+\)))?"
-    r"(?:\([^，。；\s]*\))?="
-    r"[A-Za-z0-9_()+\-*/×^.,≈]+"
-)
-IDENTIFIER_RE = re.compile(r"[A-Za-z]+(?:_(?:[A-Za-z0-9]+|\([A-Za-z0-9+\-]+\)))*")
+
+def classify_spec_block(value: str) -> SpecItem:
+    return _classify_spec_block(
+        value,
+        normalize_fn=normalize_formula,
+        looks_like_fn=looks_like_display_formula,
+    )
 
 
-@dataclass(frozen=True)
-class SpecItem:
-    kind: str
-    text: str
-
-
-@dataclass(frozen=True)
-class FigureSpec:
-    number: int
-    title: str
-    path: Path
-
-
-@dataclass(frozen=True)
-class MathSpec:
-    linear: str
-
-
-class MathRegistry:
-    def __init__(self) -> None:
-        self.specs: list[MathSpec] = []
-
-    def add(self, linear: str) -> str:
-        value = normalize_formula(linear)
-        if not value:
-            raise ValueError("公式内容为空")
-        self.specs.append(MathSpec(linear=value))
-        return value
-
-
-@dataclass(frozen=True)
-class FormulaNode:
-    kind: str
-    value: str = ""
-    children: tuple["FormulaNode", ...] = ()
-
-
-FORMULA_TOKEN_RE = re.compile(
-    r"\s*(?:"
-    r"(?P<number>\d+(?:\.\d+)?)|"
-    r"(?P<identifier>[A-Za-zΑ-Ωα-ω]+)|"
-    r"(?P<operator>[_=+\-×*/^≈<>≤≥(),\[\]{}])|"
-    r"(?P<other>.)"
-    r")",
-    re.DOTALL,
-)
-
-
-class FormulaParser:
-    """把本项目使用的线性公式子集解析为可结构化输出的语法树。"""
-
-    RELATIONS = {"=", "≈", "<", ">", "≤", "≥"}
-    ADDITIVE = {"+", "-"}
-    MULTIPLICATIVE = {"×", "*"}
-    OPEN_TO_CLOSE = {"(": ")", "[": "]", "{": "}"}
-
-    def __init__(self, source: str) -> None:
-        self.tokens = [
-            next(value for value in match.groupdict().values() if value is not None)
-            for match in FORMULA_TOKEN_RE.finditer(source)
-        ]
-        self.index = 0
-
-    def current(self) -> str | None:
-        return self.tokens[self.index] if self.index < len(self.tokens) else None
-
-    def take(self) -> str:
-        token = self.current()
-        if token is None:
-            raise ValueError("公式意外结束")
-        self.index += 1
-        return token
-
-    def parse(self) -> FormulaNode:
-        if not self.tokens:
-            raise ValueError("公式内容为空")
-        node = self.parse_relation(set())
-        if self.current() is not None:
-            raise ValueError(f"公式含无法解析的剩余内容：{''.join(self.tokens[self.index:])}")
-        return node
-
-    @staticmethod
-    def sequence(items: list[FormulaNode]) -> FormulaNode:
-        compact: list[FormulaNode] = []
-        for item in items:
-            if item.kind == "sequence":
-                compact.extend(item.children)
-            else:
-                compact.append(item)
-        if len(compact) == 1:
-            return compact[0]
-        return FormulaNode("sequence", children=tuple(compact))
-
-    def parse_relation(self, stop: set[str]) -> FormulaNode:
-        items = [self.parse_additive(stop | self.RELATIONS)]
-        while self.current() in self.RELATIONS and self.current() not in stop:
-            items.append(FormulaNode("text", self.take()))
-            items.append(self.parse_additive(stop | self.RELATIONS))
-        return self.sequence(items)
-
-    def parse_additive(self, stop: set[str]) -> FormulaNode:
-        items = [self.parse_multiplicative(stop | self.ADDITIVE)]
-        while self.current() in self.ADDITIVE and self.current() not in stop:
-            items.append(FormulaNode("text", self.take()))
-            items.append(self.parse_multiplicative(stop | self.ADDITIVE))
-        return self.sequence(items)
-
-    def parse_multiplicative(self, stop: set[str]) -> FormulaNode:
-        items = [self.parse_scripted(stop | self.MULTIPLICATIVE | {"/"})]
-        while self.current() is not None and self.current() not in stop:
-            token = self.current()
-            if token in self.MULTIPLICATIVE:
-                items.append(FormulaNode("text", self.take()))
-                items.append(self.parse_scripted(stop | self.MULTIPLICATIVE | {"/"}))
-            elif token == "/":
-                self.take()
-                numerator = self.sequence(items)
-                denominator = self.parse_scripted(stop | self.MULTIPLICATIVE | {"/"})
-                items = [FormulaNode("fraction", children=(numerator, denominator))]
-            elif token in self.RELATIONS or token in self.ADDITIVE or token in {')', ']', '}'}:
-                break
-            else:
-                # 函数调用、相邻括号和省略乘号均按相邻数学对象保留。
-                items.append(self.parse_scripted(stop | self.MULTIPLICATIVE | {"/"}))
-        return self.sequence(items)
-
-    def parse_scripted(self, stop: set[str]) -> FormulaNode:
-        base = self.parse_primary(stop | {"_", "^"})
-        subscript: FormulaNode | None = None
-        superscript: FormulaNode | None = None
-        while self.current() in {"_", "^"}:
-            operator = self.take()
-            script = self.parse_script_argument(stop)
-            if operator == "_":
-                if subscript is not None:
-                    raise ValueError("同一公式对象出现重复下标")
-                subscript = script
-            else:
-                if superscript is not None:
-                    raise ValueError("同一公式对象出现重复上标")
-                superscript = script
-        if subscript is not None and superscript is not None:
-            return FormulaNode("subsup", children=(base, subscript, superscript))
-        if subscript is not None:
-            return FormulaNode("subscript", children=(base, subscript))
-        if superscript is not None:
-            return FormulaNode("superscript", children=(base, superscript))
-        return base
-
-    def parse_script_argument(self, stop: set[str]) -> FormulaNode:
-        token = self.current()
-        if token in self.OPEN_TO_CLOSE:
-            opening = self.take()
-            closing = self.OPEN_TO_CLOSE[opening]
-            value = self.parse_relation({closing})
-            if self.current() != closing:
-                raise ValueError(f"公式下标/上标缺少闭合符号 {closing}")
-            self.take()
-            return value
-        return self.parse_primary(stop)
-
-    def parse_primary(self, stop: set[str]) -> FormulaNode:
-        token = self.current()
-        if token is None or token in stop:
-            raise ValueError(f"公式在 {token!r} 前缺少操作数")
-        if token in self.OPEN_TO_CLOSE:
-            opening = self.take()
-            closing = self.OPEN_TO_CLOSE[opening]
-            value = self.parse_relation({closing})
-            if self.current() != closing:
-                raise ValueError(f"公式缺少闭合符号 {closing}")
-            self.take()
-            return FormulaNode("delimiter", value=opening + closing, children=(value,))
-        if token in {')', ']', '}'}:
-            raise ValueError(f"公式出现多余闭合符号 {token}")
-        return FormulaNode("text", self.take())
-
-
-def _math_element(name: str):
-    return OxmlElement(f"m:{name}")
-
-
-def _math_container(name: str, node: FormulaNode):
-    container = _math_element(name)
-    for child in render_formula_node(node):
-        container.append(child)
-    return container
-
-
-def _math_run(text: str):
-    run = _math_element("r")
-    value = _math_element("t")
-    value.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-    value.text = text
-    run.append(value)
-    return run
-
-
-def render_formula_node(node: FormulaNode) -> list:
-    if node.kind == "text":
-        return [_math_run(node.value)]
-    if node.kind == "sequence":
-        result: list = []
-        for child in node.children:
-            result.extend(render_formula_node(child))
-        return result
-    if node.kind == "fraction":
-        fraction = _math_element("f")
-        fraction.append(_math_container("num", node.children[0]))
-        fraction.append(_math_container("den", node.children[1]))
-        return [fraction]
-    if node.kind == "subscript":
-        scripted = _math_element("sSub")
-        scripted.append(_math_container("e", node.children[0]))
-        scripted.append(_math_container("sub", node.children[1]))
-        return [scripted]
-    if node.kind == "superscript":
-        scripted = _math_element("sSup")
-        scripted.append(_math_container("e", node.children[0]))
-        scripted.append(_math_container("sup", node.children[1]))
-        return [scripted]
-    if node.kind == "subsup":
-        scripted = _math_element("sSubSup")
-        scripted.append(_math_container("e", node.children[0]))
-        scripted.append(_math_container("sub", node.children[1]))
-        scripted.append(_math_container("sup", node.children[2]))
-        return [scripted]
-    if node.kind == "delimiter":
-        delimiter = _math_element("d")
-        properties = _math_element("dPr")
-        begin = _math_element("begChr")
-        begin.set(qn("m:val"), node.value[0])
-        end = _math_element("endChr")
-        end.set(qn("m:val"), node.value[1])
-        properties.extend((begin, end))
-        delimiter.append(properties)
-        delimiter.append(_math_container("e", node.children[0]))
-        return [delimiter]
-    raise ValueError(f"未知公式节点：{node.kind}")
-
-
-def build_omath(linear: str):
-    """生成可由 Word/LibreOffice 编辑的原生 OMML 公式对象。"""
-
-    root = _math_element("oMath")
-    node = FormulaParser(normalize_formula(linear)).parse()
-    for child in render_formula_node(node):
-        root.append(child)
-    return root
-
-
-def append_omath(paragraph, registry: MathRegistry, linear: str) -> None:
-    value = registry.add(linear)
-    paragraph._p.append(build_omath(value))
-
-
-def read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8").replace("\r\n", "\n")
-
-
-def file_sha256(path: Path) -> str:
-    return sha256(path.read_bytes()).hexdigest()
-
-
-def markdown_blocks(path: Path) -> list[str]:
-    text = read_text(path).strip()
-    return [
-        re.sub(r"\s*\n\s*", " ", block.strip())
-        for block in re.split(r"\n\s*\n", text)
-        if block.strip()
-    ]
-
-
-def parse_claims(path: Path) -> list[str]:
-    lines = read_text(path).splitlines()
-    if not lines or lines[0].strip() != "# 权利要求书":
-        raise ValueError("权利要求书缺少预期标题“# 权利要求书”")
-    # 权利要求之间允许用一个换行或空行分隔；以行首编号作为唯一边界，
-    # 避免把连续编号列表误合并成一项，同时保留多行权利要求正文。
-    claim_parts: list[list[str]] = []
-    numbers: list[int] = []
-    current: list[str] | None = None
-    for line in lines[1:]:
-        match = re.match(r"^\s*(\d+)\.\s*(.*)$", line)
-        if match:
-            if current is not None:
-                claim_parts.append(current)
-            numbers.append(int(match.group(1)))
-            current = [match.group(2).strip()]
-        elif line.strip():
-            if current is None:
-                raise ValueError(f"首项权利要求之前出现无法识别的正文：{line[:80]}")
-            current.append(line.strip())
-    if current is not None:
-        claim_parts.append(current)
-    claims = [" ".join(part).strip() for part in claim_parts]
-    if not claims:
-        raise ValueError("权利要求书中没有可识别的编号权利要求")
-    if numbers != list(range(1, len(claims) + 1)):
-        raise ValueError(f"权利要求编号不连续：{numbers}")
-    return claims
-
-
-
-def split_claim_paragraphs(text: str) -> list[str]:
-    """将包含连续步骤标记的方法权利要求拆为模板中的多级段落。"""
-    matches = list(re.finditer(r"S\d{3}\s*[：:]", text))
-    if len(matches) < 2:
-        return [text]
-    prefix = text[:matches[0].start()].strip()
-    steps = [part.strip() for part in CLAIM_STEP_RE.split(text[matches[0].start():]) if part.strip()]
-    return ([prefix] if prefix else []) + steps
+def parse_specification(path: Path) -> list[SpecItem]:
+    return _parse_specification(
+        path,
+        normalize_fn=normalize_formula,
+        looks_like_fn=looks_like_display_formula,
+    )
 
 
 # 生产与独立验证共用编号约束，但分别读取各自当前的 DOCX 字节。
@@ -512,326 +247,6 @@ def validate_numbering_references(
     _numbering._validate_numbering_references(document_xml, numbering)
 
 
-def validate_specification_structure(items: list[SpecItem], figures: list[FigureSpec]) -> None:
-    """校验附图说明和具体实施方式的模板化组织。"""
-    headings = [(index, item.text) for index, item in enumerate(items) if item.kind == "heading"]
-    by_name = {text: index for index, text in headings}
-    if "附图说明" not in by_name or "具体实施方式" not in by_name:
-        raise ValueError("说明书缺少附图说明或具体实施方式")
-    drawing_start = by_name["附图说明"] + 1
-    implementation_start = by_name["具体实施方式"]
-    drawing_items = items[drawing_start:implementation_start]
-    descriptions: list[tuple[int, str]] = []
-    reference_sign_lines = []
-    for item in drawing_items:
-        if item.kind != "body":
-            raise ValueError("附图说明中只允许图名句和一段附图标记说明")
-        if item.text.startswith("图中："):
-            reference_sign_lines.append(item.text)
-            continue
-        match = FIGURE_DESCRIPTION_RE.fullmatch(item.text)
-        if match is None or "；" in item.text or len(item.text) > 80:
-            raise ValueError(f"附图说明必须一图一句且不得展开解释：{item.text[:80]}")
-        descriptions.append((int(match.group(1)), item.text))
-    expected_numbers = [figure.number for figure in figures]
-    if [number for number, _ in descriptions] != expected_numbers:
-        raise ValueError(f"附图说明图号必须与说明书附图一致：{[number for number, _ in descriptions]} != {expected_numbers}")
-    if len(reference_sign_lines) != 1:
-        raise ValueError("附图说明必须且只能包含一段以“图中：”开头的附图标记说明")
-
-    implementation_items = items[implementation_start + 1:]
-    if len(implementation_items) < 3:
-        raise ValueError("具体实施方式缺少引导段、实施例1标题或实施例正文")
-    intro = implementation_items[0]
-    example_heading = implementation_items[1]
-    if intro.kind != "body" or "实施例" not in intro.text or "附图" not in intro.text:
-        raise ValueError("具体实施方式标题后必须先有说明结合附图描述具体实施例的引导段")
-    if example_heading.kind != "heading" or not re.fullmatch(r"实施例\s*1[。.]?", example_heading.text):
-        raise ValueError("具体实施方式引导段后必须有明显的“实施例1。”标题")
-    embodiment_text = "\n".join(item.text for item in implementation_items[2:] if item.kind == "body")
-    cited = {
-        int(first or second)
-        for first, second in FIGURE_CITATION_RE.findall(embodiment_text)
-        if first or second
-    }
-    missing = sorted(set(expected_numbers) - cited)
-    if missing:
-        raise ValueError(f"实施例正文必须结合附图逐图说明，缺少引用：{missing}")
-
-LATEX_SYMBOL_MACROS: dict[str, str] = {
-    # 希腊字母
-    "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε",
-    "zeta": "ζ", "eta": "η", "theta": "θ", "vartheta": "ϑ", "iota": "ι", "kappa": "κ",
-    "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "rho": "ρ", "sigma": "σ",
-    "varsigma": "ς", "tau": "τ", "upsilon": "υ", "phi": "φ", "varphi": "φ", "chi": "χ",
-    "psi": "ψ", "omega": "ω",
-    "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π",
-    "Sigma": "Σ", "Upsilon": "Υ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
-    # 大型运算符（注意 \sum 用 U+2211 ∑，不用希腊 Σ）
-    "sum": "∑", "prod": "∏", "int": "∫", "oint": "∮", "bigcup": "⋃", "bigcap": "⋂",
-    # 二元运算符
-    "cdot": "·", "times": "×", "div": "÷", "pm": "±", "mp": "∓", "ast": "*", "star": "★",
-    "circ": "∘", "bullet": "•", "oplus": "⊕", "otimes": "⊗", "cap": "∩", "cup": "∪",
-    "land": "∧", "wedge": "∧", "lor": "∨", "vee": "∨", "lnot": "¬", "neg": "¬", "setminus": "∖",
-    # 关系符
-    "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "ne": "≠", "equiv": "≡",
-    "approx": "≈", "sim": "∼", "simeq": "≃", "cong": "≅", "propto": "∝", "ll": "≪", "gg": "≫",
-    "in": "∈", "notin": "∉", "ni": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃",
-    "supseteq": "⊇", "perp": "⊥", "parallel": "∥", "mid": "|",
-    # 逻辑与集合
-    "forall": "∀", "exists": "∃", "nexists": "∄", "emptyset": "∅", "varnothing": "∅",
-    "infty": "∞", "partial": "∂", "nabla": "∇",
-    # 箭头
-    "leftarrow": "←", "gets": "←", "rightarrow": "→", "to": "→", "uparrow": "↑", "downarrow": "↓",
-    "leftrightarrow": "↔", "Leftarrow": "⇐", "Rightarrow": "⇒", "Uparrow": "⇑", "Downarrow": "⇓",
-    "Leftrightarrow": "⇔", "mapsto": "↦",
-    # 定界与省略
-    "langle": "⟨", "rangle": "⟩", "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉",
-    "ldots": "…", "dots": "…", "cdots": "⋯", "vdots": "⋮", "ddots": "⋱",
-    # 尺寸与间距提示：\left \right 无输出，\quad \qquad 为单空格
-    "left": "", "right": "", "quad": " ", "qquad": " ",
-}
-# 函数名宏：去掉反斜杠后保留为普通标识符（\max_{w} -> max_{w}）
-LATEX_OPERATOR_NAME_MACROS = frozenset({
-    "max", "min", "arg", "argmax", "argmin", "log", "ln", "lg", "exp", "sin", "cos", "tan",
-    "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "lim", "sup",
-    "inf", "det", "dim", "gcd", "deg", "Pr", "mod", "bmod",
-})
-# 非字母转义：\{ \} \| 是可见字面字符；\, \; \: 为细空格；\! 为负空格。注意：\_ 故意不在表中。
-LATEX_LITERAL_ESCAPES = {"\\{": "{", "\\}": "}", "\\|": "|", "\\,": " ", "\\;": " ", "\\:": " ", "\\!": ""}
-LATEX_MACRO_RE = re.compile(r"\\([A-Za-z]+)")
-LATEX_RESIDUAL_RE = re.compile(r"\\(?:[A-Za-z]+|.)?", re.DOTALL)
-
-
-def _replace_latex_macro(match: re.Match[str]) -> str:
-    name = match.group(1)
-    if name in LATEX_SYMBOL_MACROS:
-        return LATEX_SYMBOL_MACROS[name]
-    if name in LATEX_OPERATOR_NAME_MACROS:
-        return name
-    return match.group(0)  # 未知宏原样保留，由残留检查报错
-
-
-def normalize_formula(value: str) -> str:
-    text = value.strip()
-    if text.startswith("$$") and text.endswith("$$"):
-        text = text[2:-2].strip()
-    if text.startswith("```math") and text.endswith("```"):
-        text = text[len("```math") : -3].strip()
-    text = LATEX_MACRO_RE.sub(_replace_latex_macro, text)
-    for escape, literal in LATEX_LITERAL_ESCAPES.items():
-        text = text.replace(escape, literal)
-    if "\\" in text:
-        unsupported = sorted(set(LATEX_RESIDUAL_RE.findall(text)))
-        raise ValueError(
-            "公式包含组装器不支持的 LaTeX 宏或转义：" + "、".join(unsupported)
-            + "；请改写为 a/b、x_{i}、x^{2}、Unicode 符号或直接去掉反斜杠后重试。"
-        )
-    return text.removesuffix("。").strip()
-
-
-def looks_like_display_formula(value: str) -> bool:
-    text = normalize_formula(value)
-    if not DISPLAY_FORMULA_RE.search(text):
-        return False
-    if len(text) > 500 or CJK_RE.search(text):
-        return False
-    return bool(re.search(r"[_^×*/()]", text))
-
-
-def classify_spec_block(value: str) -> SpecItem:
-    text = SPEC_PARAGRAPH_NUMBER_RE.sub("", value.strip())
-    if text.startswith("$$") and text.endswith("$$"):
-        return SpecItem("formula", normalize_formula(text))
-    if text.startswith("```math") and text.endswith("```"):
-        return SpecItem("formula", normalize_formula(text))
-    if looks_like_display_formula(text):
-        return SpecItem("formula", normalize_formula(text))
-    return SpecItem("body", text)
-
-
-def parse_specification(path: Path) -> list[SpecItem]:
-    items: list[SpecItem] = []
-    pending: list[str] = []
-    math_fence: list[str] | None = None
-
-    def flush() -> None:
-        if pending:
-            items.append(classify_spec_block(" ".join(line.strip() for line in pending)))
-            pending.clear()
-
-    for raw in read_text(path).splitlines():
-        line = raw.strip()
-        if math_fence is not None:
-            if line == "```":
-                items.append(SpecItem("formula", normalize_formula(" ".join(math_fence))))
-                math_fence = None
-            else:
-                math_fence.append(line)
-            continue
-        if line == "```math":
-            flush()
-            math_fence = []
-            continue
-        if not line:
-            flush()
-            continue
-        if line.startswith("# "):
-            flush()
-            items.append(SpecItem("title", line[2:].strip()))
-        elif line.startswith("## "):
-            flush()
-            items.append(SpecItem("heading", line[3:].strip()))
-        elif line.startswith("### "):
-            flush()
-            items.append(SpecItem("heading", line[4:].strip()))
-        else:
-            pending.append(line)
-    if math_fence is not None:
-        raise ValueError("说明书存在未闭合的 ```math 代码块")
-    flush()
-    if not items or items[0].kind != "title":
-        raise ValueError("说明书缺少一级标题形式的发明名称")
-    return items
-
-
-def parse_abstract(path: Path) -> tuple[str, int]:
-    blocks = markdown_blocks(path)
-    if not blocks or not blocks[0].startswith("# "):
-        raise ValueError("说明书摘要缺少一级标题")
-    figure_number: int | None = None
-    body: list[str] = []
-    for block in blocks[1:]:
-        match = re.fullmatch(r"摘要附图：图(\d+)[。.]?", block)
-        if match:
-            figure_number = int(match.group(1))
-        else:
-            body.append(block)
-    if len(body) != 1:
-        raise ValueError(f"预期一个摘要正文段落，实际为 {len(body)} 个")
-    if figure_number is None:
-        raise ValueError("说明书摘要未指定“摘要附图：图N。”")
-    abstract_text = body[0]
-    title_marks = PENDING_MARK_RE.findall(blocks[0])
-    if title_marks:
-        prefix = "".join(
-            f"【待决-D{mark}】" for mark in title_marks if f"【待决-D{mark}】" not in abstract_text
-        )
-        abstract_text = prefix + abstract_text
-    return abstract_text, figure_number
-
-
-def resolve_figure_path(index_path: Path, raw_target: str) -> Path:
-    target = Path(raw_target)
-    candidate = (index_path.parent / target).resolve()
-    if candidate.suffix.lower() == ".svg":
-        png = candidate.with_suffix(".png")
-        if png.is_file():
-            candidate = png
-    if not candidate.is_file():
-        raise FileNotFoundError(f"附图文件不存在：{candidate}")
-    if candidate.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
-        raise ValueError(f"Word 组装仅接受 PNG/JPEG 发布图：{candidate}")
-    return candidate
-
-
-def parse_figures(path: Path) -> list[FigureSpec]:
-    heading_re = re.compile(r"^##\s+图(\d+)\s+(.+)$")
-    image_re = re.compile(r"^!\[[^]]*]\(([^)]+)\)$")
-    current: tuple[int, str] | None = None
-    figures: list[FigureSpec] = []
-    for raw in read_text(path).splitlines():
-        line = raw.strip()
-        heading = heading_re.match(line)
-        if heading:
-            current = (int(heading.group(1)), heading.group(2).strip())
-            continue
-        image = image_re.match(line)
-        if image and current is not None:
-            figures.append(
-                FigureSpec(
-                    number=current[0],
-                    title=current[1],
-                    path=resolve_figure_path(path, image.group(1)),
-                )
-            )
-            current = None
-    numbers = [figure.number for figure in figures]
-    if not figures or numbers != list(range(1, len(figures) + 1)):
-        raise ValueError(f"说明书附图编号不连续：{numbers}")
-    return figures
-
-
-def extract_function_calls(formula: str) -> set[str]:
-    calls: set[str] = set()
-    for match in re.finditer(r"[A-Za-z][A-Za-z0-9_]*\(", formula):
-        start = match.start()
-        depth = 0
-        for index in range(match.end() - 1, len(formula)):
-            char = formula[index]
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-                if depth == 0:
-                    calls.add(formula[start : index + 1])
-                    break
-    return calls
-
-
-def collect_math_symbols(items: Iterable[SpecItem]) -> tuple[str, ...]:
-    symbols: set[str] = set()
-    for item in items:
-        if item.kind != "formula":
-            continue
-        symbols.update(IDENTIFIER_RE.findall(item.text))
-        symbols.update(extract_function_calls(item.text))
-    # 常量和函数名也可作为公式对象；数字与运算符不单独提取。
-    return tuple(sorted((value for value in symbols if value), key=len, reverse=True))
-
-
-def tokenize_inline_math(text: str, symbols: tuple[str, ...]) -> list[tuple[bool, str]]:
-    """把正文拆成普通文字与需要转为 OMath 的线性表达式。"""
-    explicit: list[tuple[int, int, str]] = [
-        (match.start(), match.end(), match.group(1)) for match in INLINE_EXPLICIT_RE.finditer(text)
-    ]
-    symbol_pattern = None
-    if symbols:
-        symbol_pattern = re.compile(
-            r"(?<![A-Za-z0-9_])(?:"
-            + "|".join(re.escape(value) for value in symbols)
-            + r")(?![A-Za-z0-9_])"
-        )
-
-    spans: list[tuple[int, int, str]] = list(explicit)
-    protected = [(start, end) for start, end, _ in explicit]
-
-    def overlaps(start: int, end: int) -> bool:
-        return any(start < other_end and end > other_start for other_start, other_end in protected)
-
-    for match in INLINE_EQUATION_RE.finditer(text):
-        if not overlaps(match.start(), match.end()):
-            spans.append((match.start(), match.end(), match.group(0)))
-            protected.append((match.start(), match.end()))
-    if symbol_pattern is not None:
-        for match in symbol_pattern.finditer(text):
-            if not overlaps(match.start(), match.end()):
-                spans.append((match.start(), match.end(), match.group(0)))
-                protected.append((match.start(), match.end()))
-
-    spans.sort(key=lambda item: item[0])
-    result: list[tuple[bool, str]] = []
-    cursor = 0
-    for start, end, formula in spans:
-        if start < cursor:
-            continue
-        if start > cursor:
-            result.append((False, text[cursor:start]))
-        result.append((True, formula))
-        cursor = end
-    if cursor < len(text):
-        result.append((False, text[cursor:]))
-    return result or [(False, text)]
 
 
 def validate_template(doc: Document) -> list:
@@ -912,6 +327,8 @@ def _required_text(value: object, label: str) -> str:
     text = value.strip()
     if "【" in text or "】" in text:
         raise ValueError(f"待决项的{label}不能再嵌套待决标记")
+    if FEATURE_CODE_RE.search(text):
+        raise ValueError(f"待决内容不得包含区别特征代码（如 F001），请改为区别特征名称：{text}")
     return text
 
 
@@ -940,6 +357,7 @@ def load_review_injections(path: Path | None) -> list[dict[str, Any]]:
             raise ValueError("待决项编号必须是 D 加三位数字，但正文不能只写这个编号")
         if not isinstance(locator, str) or not locator.strip():
             raise ValueError(f"{decision_id} 缺少位置")
+        locator = _required_text(locator, "位置")
         options = decision.get("options")
         if not isinstance(options, list) or not options:
             raise ValueError(f"{decision_id} 没有备选，审稿人无法在正文里直接决定")
@@ -947,7 +365,7 @@ def load_review_injections(path: Path | None) -> list[dict[str, Any]]:
         injections.append({
             "id": decision_id,
             "kind": kind,
-            "locator": locator.strip(),
+            "locator": locator,
             "question": _required_text(decision.get("question"), "问题"),
             "adopted_default": _required_text(decision.get("adopted_default"), "当前稿做法"),
             "options": clean_options,
@@ -956,16 +374,16 @@ def load_review_injections(path: Path | None) -> list[dict[str, Any]]:
 
 
 def render_pending_note(item: dict[str, Any]) -> str:
-    """写成不看其他文件也能选择的一段话。编号不出现在正文里。"""
+    """写成不看其他文件也能选择的 Word 批注正文。编号与特征代码均不出现。"""
 
     question = item["question"]
     if question[-1:] not in "。？！":
         question += "。"
     options = "；".join(item["options"])
     return (
-        f"【待决】位置：{item['locator']}。{question}"
+        f"位置：{item['locator']}。{question}"
         f"当前稿已经按「{item['adopted_default']}」处理。"
-        f"请直接选择：{options}。【/待决】"
+        f"请直接选择：{options}。"
     )
 
 
@@ -1035,13 +453,32 @@ def add_pending_note(doc: Document, text: str):
     return paragraph
 
 
-def remember_pending_note(pending_marks: list, note: dict[str, Any]) -> None:
+def attach_pending_comment(doc: Document, paragraph, text: str, author: str = DEFAULT_COMMENT_AUTHOR) -> None:
+    """将待决事项写入标准 Word 审阅批注，不改变正文排版与分页。"""
+
+    runs = [run for run in paragraph.runs if run.text]
+    if not runs:
+        runs = list(paragraph.runs)
+    if not runs:
+        runs = [paragraph.add_run(" ")]
+    doc.add_comment(runs=runs, text=text, author=author, initials="")
+
+
+def remember_pending_note(
+    pending_marks: list,
+    note: dict[str, Any],
+    *,
+    author: str = DEFAULT_COMMENT_AUTHOR,
+    delivery_mode: str = "word_comment",
+) -> None:
     pending_marks.append({
         "id": note["id"],
         "location": note["locator"],
         "question": note["question"],
         "adopted_default": note["adopted_default"],
         "options": list(note["options"]),
+        "author": author,
+        "delivery_mode": delivery_mode,
     })
 
 
@@ -1089,14 +526,66 @@ def add_claim(
     return paragraph
 
 
-def add_plain_run(paragraph, text: str, highlight: bool = False) -> None:
+def add_plain_run(paragraph, text: str, highlight: bool = False, *, size_pt: float = 12, bold: bool = False) -> None:
     if not text:
         return
     run = paragraph.add_run(text)
     set_east_asia_font(run, "宋体")
-    run.font.size = Pt(12)
+    run.font.size = Pt(size_pt)
+    if bold:
+        run.bold = True
     if highlight:
         apply_highlight(run)
+
+
+def _apply_table_borders(table) -> None:
+    tbl_pr = table._tbl.tblPr
+    existing = tbl_pr.find(qn("w:tblBorders"))
+    if existing is not None:
+        tbl_pr.remove(existing)
+    borders = OxmlElement("w:tblBorders")
+    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        edge = OxmlElement(f"w:{side}")
+        edge.set(qn("w:val"), "single")
+        edge.set(qn("w:sz"), "4")
+        edge.set(qn("w:space"), "0")
+        edge.set(qn("w:color"), "000000")
+        borders.append(edge)
+    tbl_pr.append(borders)
+
+
+def add_spec_table(
+    doc: Document,
+    item: SpecItem,
+    registry: MathRegistry,
+    symbols: tuple[str, ...],
+    copy_kind: str = "review",
+    location: str = "说明书表格",
+    pending_marks: list | None = None,
+):
+    rows = item.rows
+    if not rows:
+        raise ValueError("说明书表格缺少数据行")
+    col_count = max(len(row) for row in rows)
+    table = doc.add_table(rows=len(rows), cols=col_count)
+    table.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    table.autofit = True
+    _apply_table_borders(table)
+    marks = pending_marks if pending_marks is not None else []
+    for row_index, row_cells in enumerate(rows):
+        is_header = row_index == 0
+        for col_index in range(col_count):
+            raw_cell = row_cells[col_index] if col_index < len(row_cells) else ""
+            cell_text, highlight = process_pending_marks(raw_cell, copy_kind, location, marks)
+            paragraph = table.cell(row_index, col_index).paragraphs[0]
+            paragraph.paragraph_format.first_line_indent = Pt(0)
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER if is_header else WD_ALIGN_PARAGRAPH.LEFT
+            for is_math, value in tokenize_inline_math(cell_text, symbols):
+                if is_math:
+                    append_omath(paragraph, registry, value)
+                else:
+                    add_plain_run(paragraph, value, highlight, size_pt=10.5, bold=is_header)
+    return table
 
 
 def add_spec_item(
@@ -1338,6 +827,7 @@ def build_document(
     render_dir: Path | None,
     copy_kind: str = "review",
     pending_decisions_path: Path | None = None,
+    comment_author: str = DEFAULT_COMMENT_AUTHOR,
 ) -> dict:
     claims_path = source_dir / "权利要求书.md"
     spec_path = source_dir / "说明书.md"
@@ -1400,14 +890,13 @@ def build_document(
 
     last = None
     step_ppr = claim_step_properties(claim_ppr, available_levels, step_ilvl)
-    for note in review_notes["lead"]:
-        last = add_pending_note(doc, note["text"])
-        remember_pending_note(pending_marks, note)
+    first_claim_p = None
     claim_idx = 1
     for claim_index, claim in enumerate(claims):
         parts = split_claim_paragraphs(claim)
         loc = f"权利要求{claim_idx}"
         claim_idx += 1
+        claim_anchor_p = None
         for index, part in enumerate(parts):
             processed_text, highlight = process_pending_marks(part, copy_kind, loc, pending_marks)
             last = add_claim(
@@ -1419,20 +908,47 @@ def build_document(
                 symbols,
                 highlight,
             )
+            if claim_anchor_p is None:
+                claim_anchor_p = last
+            if first_claim_p is None:
+                first_claim_p = last
         for note in review_notes["claims"].get(claim_index, []):
-            last = add_pending_note(doc, note["text"])
-            remember_pending_note(pending_marks, note)
+            attach_pending_comment(doc, claim_anchor_p, note["text"], comment_author)
+            remember_pending_note(pending_marks, note, author=comment_author)
+    if first_claim_p is not None:
+        for note in review_notes["lead"]:
+            attach_pending_comment(doc, first_claim_p, note["text"], comment_author)
+            remember_pending_note(pending_marks, note, author=comment_author)
     if last is None:
         raise ValueError("权利要求为空")
     end_section(last, section_props[0])
 
+    table_count = 0
+    last_is_table = False
     for spec_index, item in enumerate(specification):
         loc = f"说明书:{item.text[:20]}"
+        if item.kind == "table":
+            table = add_spec_table(
+                doc, item, registry, symbols,
+                copy_kind=copy_kind, location=loc, pending_marks=pending_marks,
+            )
+            table_count += 1
+            last_is_table = True
+            anchor_p = table.cell(0, 0).paragraphs[0]
+            for note in review_notes["specification"].get(spec_index, []):
+                attach_pending_comment(doc, anchor_p, note["text"], comment_author)
+                remember_pending_note(pending_marks, note, author=comment_author)
+            continue
         processed_text, highlight = process_pending_marks(item.text, copy_kind, loc, pending_marks)
         last = add_spec_item(doc, item, registry, symbols, processed_text, highlight)
+        last_is_table = False
         for note in review_notes["specification"].get(spec_index, []):
-            last = add_pending_note(doc, note["text"])
-            remember_pending_note(pending_marks, note)
+            attach_pending_comment(doc, last, note["text"], comment_author)
+            remember_pending_note(pending_marks, note, author=comment_author)
+    if last_is_table:
+        # 分节符必须挂在 body 级段落上，不能直接挂在表格后缺少段落的位置。
+        last = doc.add_paragraph(style="正文2")
+        last.paragraph_format.first_line_indent = Pt(0)
     end_section(last, section_props[1])
 
     for index, figure in enumerate(figures):
@@ -1448,8 +964,8 @@ def build_document(
         apply_highlight(abstract_run)
     last_abstract = abstract_p
     for note in review_notes["abstract"]:
-        last_abstract = add_pending_note(doc, note["text"])
-        remember_pending_note(pending_marks, note)
+        attach_pending_comment(doc, abstract_p, note["text"], comment_author)
+        remember_pending_note(pending_marks, note, author=comment_author)
     end_section(last_abstract, section_props[3])
     add_abstract_figure(doc, by_number[abstract_figure_number])
 
@@ -1551,10 +1067,16 @@ def build_document(
             "inline_images": len(check.inline_shapes),
             "sections": len(check.sections),
             "pages": page_count,
+            "tables": table_count,
+            "review_comments": len([
+                item for item in pending_marks
+                if isinstance(item, dict) and item.get("delivery_mode") == "word_comment"
+            ]),
         },
         "headers": headers,
         "abstract_figure": abstract_figure_number,
         "copy_kind": copy_kind,
+        "comment_author": comment_author,
         "pending_marks": pending_marks,
         "render": {
             "requested": render_dir is not None,
@@ -1600,7 +1122,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--pending-decisions",
         type=Path,
-        help="待决清单。审稿版在对应位置写入问题、当前稿做法和备选；不改源稿，提交版不插入。",
+        help="待决清单。审稿版以 Word 审阅批注写入对应位置；不改源稿，提交版不插入。",
+    )
+    parser.add_argument(
+        "--comment-author",
+        default=DEFAULT_COMMENT_AUTHOR,
+        help=f"审稿版 Word 审阅批注作者名（默认 {DEFAULT_COMMENT_AUTHOR}）。",
     )
     return parser.parse_args()
 
@@ -1629,6 +1156,7 @@ def main() -> int:
         render_dir,
         args.copy,
         args.pending_decisions.resolve() if args.pending_decisions else None,
+        comment_author=args.comment_author,
     )
     work_dir.mkdir(parents=True, exist_ok=True)
     report_path = work_dir / "docx-assembly-report.json"

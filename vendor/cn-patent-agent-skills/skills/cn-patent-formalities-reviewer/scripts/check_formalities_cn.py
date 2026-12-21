@@ -19,6 +19,15 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Iterable
 
+_REPO_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(_REPO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_REPO_SCRIPTS))
+from cn_patent_common.io_utils import (  # noqa: E402
+    canonical_json as _canonical_json,
+    resolve_under as _resolve_under,
+    sha256_bytes as _sha256_bytes,
+)
+
 
 SCHEMA_VERSION = "cn-patent-review-raw-report/v2"
 INPUT_SCHEMA_VERSION = "cn-patent-application-manifest/v2"
@@ -208,11 +217,11 @@ class Collector:
 
 
 def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+    return _sha256_bytes(data)
 
 
 def canonical_json(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return _canonical_json(value)
 
 
 def collection_digest(items: list[dict[str, str]]) -> str:
@@ -239,12 +248,12 @@ def ensure_json_depth(value: Any, max_depth: int = MAX_JSON_DEPTH) -> None:
 
 
 def resolve_under(base: Path, raw_path: str) -> Path:
-    candidate = (base / raw_path).resolve() if not Path(raw_path).is_absolute() else Path(raw_path).resolve()
     try:
-        candidate.relative_to(base)
-    except ValueError as exc:
-        raise InputContractError(f"文书路径越出 manifest 目录：{raw_path}") from exc
-    return candidate
+        return _resolve_under(base, raw_path, "文书路径", error_cls=InputContractError)
+    except InputContractError as exc:
+        if "必须位于目录内" in str(exc):
+            raise InputContractError(f"文书路径越出 manifest 目录：{raw_path}") from exc
+        raise
 
 
 def normalize_document_entry(name: str, value: Any) -> dict[str, Any]:

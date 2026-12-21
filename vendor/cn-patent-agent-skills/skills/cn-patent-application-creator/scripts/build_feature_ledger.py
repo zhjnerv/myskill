@@ -31,6 +31,12 @@ from typing import Any
 
 from cn_drafting_io import DraftingOutputGuard
 
+_REPO_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(_REPO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_REPO_SCRIPTS))
+from cn_patent_common.claims_parser import parse_numbered_claims as _parse_numbered_claims  # noqa: E402
+from cn_patent_common.io_utils import FEATURE_CODE_RE, feature_display_name  # noqa: E402
+
 SCHEMA_ID = "cn-patent-feature-ledger/v1"
 SCHEMA_ID_V2 = "cn-patent-feature-ledger/v2"
 SUPPORTED_SCHEMA_IDS = {SCHEMA_ID, SCHEMA_ID_V2}
@@ -243,23 +249,17 @@ def _validate_v2_shape(data: dict[str, Any]) -> None:
 def parse_claims(text: str) -> dict[int, str]:
     """把权利要求书切成 {项号: 正文}。跨行的权利要求归入其编号行。"""
 
-    claims: dict[int, str] = {}
-    current: int | None = None
-    buffer: list[str] = []
-    for line in text.splitlines():
-        match = CLAIM_HEAD_RE.match(line)
-        if match:
-            if current is not None:
-                claims[current] = "\n".join(buffer).strip()
-            current = int(match.group(1))
-            if current in claims:
-                raise LedgerError(f"权利要求书出现重复项号：{current}")
-            buffer = [match.group(2)]
-        elif current is not None and line.strip():
-            buffer.append(line)
-    if current is not None:
-        claims[current] = "\n".join(buffer).strip()
-    return claims
+    return _parse_numbered_claims(
+        text,
+        require_heading=False,
+        allow_cjk_digits=False,
+        allow_alt_delimiters=True,
+        require_contiguous=False,
+        join_with="\n",
+        strip_continuation=False,
+        reject_leading_text=False,
+        error_cls=LedgerError,
+    )
 
 
 def split_sections(text: str) -> dict[str, str]:
@@ -380,6 +380,7 @@ def check_classification(ledger: dict[str, Any], report: Report) -> None:
                 )
         if classification == "distinguishing":
             distinguishing += 1
+            display_name = feature_display_name(feature)
             if not str(feature.get("technical_effect", "")).strip():
                 report.review(
                     "CN-LEDGER-EFFECT-001",
@@ -390,8 +391,8 @@ def check_classification(ledger: dict[str, Any], report: Report) -> None:
                 report.pending({
                     "key": "ledger.technical_effect_missing",
                     "source": {"tool_id": "build_feature_ledger", "rule_id": "CN-LEDGER-EFFECT-001"},
-                    "target": {"kind": "ledger", "locator": fid},
-                    "question": f"区别特征 {fid} 缺少技术效果，是否需补充？",
+                    "target": {"kind": "ledger", "locator": f"区别特征：{display_name}"},
+                    "question": f"区别特征「{display_name}」缺少技术效果，是否需补充？",
                     "adopted_default": "留空继续",
                     "options": ["补充技术效果", "确认留空"],
                     "impact": ["grant_risk"],
@@ -415,8 +416,8 @@ def check_classification(ledger: dict[str, Any], report: Report) -> None:
                 report.pending({
                     "key": "ledger.prior_art_verdict_missing",
                     "source": {"tool_id": "build_feature_ledger", "rule_id": "CN-LEDGER-PRIOR-002"},
-                    "target": {"kind": "ledger", "locator": fid},
-                    "question": f"区别特征 {fid} 没有检索判定，是否补充？",
+                    "target": {"kind": "ledger", "locator": f"区别特征：{display_name}"},
+                    "question": f"区别特征「{display_name}」没有检索判定，是否补充？",
                     "adopted_default": "按 distinguishing 参与对账，prior_art_status.effective_verdict='not_searched'",
                     "options": ["补充判定", "视为未检索保留"],
                     "impact": ["grant_risk"],
@@ -434,8 +435,8 @@ def check_classification(ledger: dict[str, Any], report: Report) -> None:
                 report.pending({
                     "key": "ledger.statement_too_abstract",
                     "source": {"tool_id": "build_feature_ledger", "rule_id": "CN-LEDGER-ABSTRACT-001"},
-                    "target": {"kind": "ledger", "locator": fid},
-                    "question": f"区别特征 {fid} 的表述可能过于宽泛/抽象，是否修改？",
+                    "target": {"kind": "ledger", "locator": f"区别特征：{display_name}"},
+                    "question": f"区别特征「{display_name}」的表述可能过于宽泛/抽象，是否修改？",
                     "adopted_default": "原样保留继续对账",
                     "options": ["修改表述", "确认保留"],
                     "impact": ["grant_risk"],
