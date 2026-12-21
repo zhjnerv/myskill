@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## [0.4.1] - 2026-12-20
+
+### 修复
+- `.github/workflows/ci.yml` 在 `jobs.verify` 下启用 `PYTHONUTF8=1`，解决 `windows-latest` 默认 `cp1252` 编码导致中文 JSON 输出失败的问题。
+- 附图稳定性夹具测试（`tests/domain_fixture_materialize.py`、`tests/test_patent_drawing_stability_fixtures.py`、`tests/test_patent_diagram_generator_zh_v2.py`）在无外部 `drawio-skill` 的环境中仅向子进程 `CN_PATENT_DRAWIO_SKILL_DIR` 注入纯 ASCII 受控桩，本机已安装时仍走真实检查，确保 Ubuntu 与 Windows 双平台 CI 完整执行稳定性验证。
+- 清理 `tests/test_style_analyzer_smoke.py` 失败分支残留的 `return False` 并显式指定 `encoding="utf-8"`，消除 `PytestReturnNotNoneWarning`。
+
+## [0.4.0] - 2026-12-20
+
+- 审稿版 DOCX 待决项由黄底正文段落改为标准 Word 审阅批注（`word/comments.xml`，默认批注人 `Mr.Smith`，支持 `--comment-author`），不打断正文排版与分页；提交版禁止包含任何批注。`verify_docx_assembly.py` 核验批注引用完整性、作者及无内部特征代码。
+- 面向人工阅读的待决内容全面去除 `F000` 内部特征代码：`build_feature_ledger.py` 与 `validate_inventive_step_map.py` 改用区别特征名称；`collect_pending_decisions.py` 新增 `--feature-ledger` 映射替换并拒绝未映射代码；DOCX 组装入口与复验拦截裸露 `F\d{3}`。
+- 外部 `drawio-skill validate.py` 调用改为 `--json` 分级分流：仅结构错误与核心几何警告（重叠、穿节点、线交叉、压缩、负坐标/零尺寸）触发 `DRAWING-LINT` 阻断，上游新增启发式警告（如 `W-DECISION-EXIT`）记录到 `non_blocking_warnings`，避免外部版本迭代击穿正例验收。
+- `validate_inventive_step_map.py` 最小 `defensible` 特征集搜索增加超集剪枝与 `MAX_SUBSET_EVALUATIONS = 50_000` 计算预算保护。
+- 修复 `single_flow` 实施例规范与 `assemble_application_docx.py` 冲突：无 `实施例N` 标题的单脉络说明书在具备引导段、正文及逐图引用时可正常组装；分节式仍须以 `实施例1。` 开头。
+- 抽出零第三方依赖共享库 `scripts/cn_patent_common/`（`io_utils.py`、`claims_parser.py`、`package_policy.py`），收敛跨脚本重复的哈希、路径边界校验、编号权利要求解析与分发策略，并核对 `pyproject.toml`/`.codex-plugin`/`.claude-plugin` 三处版本号一致；`assemble_application_docx.py` 拆分为 `docx_omml_math.py`、`docx_markdown_parser.py` 与主组装器（均保持向后兼容导出）。
+- 扩展 OMML 原生公式编译与排版：新增 `\frac`（含嵌套）、`\sqrt` / `\sqrt[n]`、`\text` / `\mathrm` / `\mathbf` 及 `\hat` / `\bar` / `\tilde` / `\vec` 直接转原生 OOXML；新增说明书 GFM 管道表格转带框线 Word 原生表格（支持表内行内公式）。
+- 新增通用多 Agent 安装器 `scripts/install_skills.py`（支持 `codex`、`claude`、`agents`、`gemini`、`custom`）；`scripts/run_python.py` 默认保持 fail-closed 并校验 `.venv` 可执行性，同时支持纯标准库脚本通过 `--allow-system-python` / `CN_PATENT_ALLOW_SYSTEM_PYTHON=1` 显式回退。
+- 新增重型 JSON 合同脚手架 `skills/cn-patent-application-creator/scripts/scaffold_contracts.py`（`ledger`、`architecture`、`inventive-map`、`drawing-brief`）；检索词表外置至 `references/search-glossary.json` 并扩充至机械、制造、农林加工、材料、能源、生物医疗等多领域，支持 `--glossary` 覆盖。
+- 新增 `.github/workflows/ci.yml`（Ubuntu + Windows 双平台矩阵）并在 `dev` 依赖中加入 `ruff>=0.8.0`；修复 `test_style_analyzer_smoke.py` 的 `PytestReturnNotNoneWarning`。
+
 - 项目包名改为 `cn-patent-agent-skills`，GitHub 地址同步改为 <https://github.com/zhjnerv/cn-patent-agent-skills>。README 与运行根目录说明改为通用 Agent Skills 定位；新增 `CN_PATENT_AGENT_SKILLS_ROOT`，原有 `CN_PATENT_CREATOR_ROOT`、`CLAUDE_PATENT_CREATOR_CN_ROOT` 和 `CLAUDE_PLUGIN_ROOT` 继续兼容。七个 `cn-patent-*` Skill 名称不变。
 - 七个 SKILL.md 按 skill-creator 原则收口：`$ROOT` 样板每个文件只定义一次，命令统一走 `scripts/run_python.py`；度衍 SOP 从不分发的 `docs/` 移入 `cn-patent-application-creator/references/`；删除两个无消费者的样例文件，入口资源整体可达。
 - `drawio-skill` 定位改为「显式参数 → `CN_PATENT_DRAWIO_SKILL_DIR` → 候选根扫描」，同根兄弟 Skill 优先，不再写死 `~/.codex`。

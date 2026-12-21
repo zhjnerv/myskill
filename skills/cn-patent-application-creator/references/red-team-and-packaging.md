@@ -59,6 +59,6 @@ python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-application-creato
   --output "<pending-decisions.json>" --docx "<审稿版.docx>"
 ```
 
-`--docx` 还没生成也可以先传预定路径。不要改用别的 Markdown 文件名，也不要把 `【待决-D001】` 写进工作副本。DOCX 组装用 `--copy review --pending-decisions` 生成客户审稿版：在对应位置插入黄底段落，段落内直接写问题、当前稿做法和备选，审稿人不必对照编号查阅其他文件。用 `--copy submission` 生成提交副本：不插入待决段，并剥离残留标记，不得残留高亮。`verify_docx_assembly.py` 以 `DOCX-PENDING-MARKS` 复核。`待决文件.md` 可以和审稿版一起交付，但审稿版本身必须能独立决定。提交副本永远不带待决信息。用户改过待决文件后的第二轮按 `references/pending-decisions.md` 执行，组装器自己不会读取那份 Markdown。
+`--docx` 还没生成也可以先传预定路径。不要改用别的 Markdown 文件名，也不要把 `【待决-D001】` 写进工作副本。DOCX 组装用 `--copy review --pending-decisions` 生成客户审稿版：在对应段落写入 Word 审阅批注（默认批注人 `Mr.Smith`，可通过 `--comment-author` 指定），批注内直接写问题、当前稿做法和备选，不含 `Dnnn` 或 `F000` 内部代码，审稿人不必对照编号查阅其他文件。用 `--copy submission` 生成提交副本：不写审阅批注，并剥离残留标记，不得残留高亮或批注。`verify_docx_assembly.py` 以 `DOCX-PENDING-MARKS`、`DOCX-PENDING-COMMENTS`、`DOCX-PENDING-FEATURE-CODE` 复核。`待决文件.md` 可以和审稿版一起交付，但审稿版本身必须能独立决定。提交副本永远不带待决信息。用户改过待决文件后的第二轮按 `references/pending-decisions.md` 执行，组装器自己不会读取那份 Markdown。
 
 **工作副本和提交副本是分开的文件，提交副本是机械生成的。** 提交文件只包含法定内容——零括号策略笔记、零检查器分数、零"与现有技术对比"评注、零后续步骤章节。背景技术部分不做关于现有技术的绝对性承认（写"发明人已知的"，不写"没有任何系统做 X"）。用脚本从工作副本剥离提交副本，然后 diff 核对没有任何残留。

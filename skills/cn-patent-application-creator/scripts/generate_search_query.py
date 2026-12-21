@@ -39,53 +39,33 @@ UYANIP_FIELD_CODES = {
     "申请日": "SQR",
 }
 
-# 只覆盖高频基础术语；未命中的词必须显式留给人工处理。
-TERM_GLOSSARY = {
-    "人工智能": ["artificial intelligence"],
-    "机器学习": ["machine learning"],
-    "深度学习": ["deep learning"],
-    "神经网络": ["neural network"],
-    "大语言模型": ["large language model"],
-    "图像处理": ["image processing"],
-    "计算机视觉": ["computer vision"],
-    "数据处理": ["data processing"],
-    "数据库": ["database"],
-    "分布式": ["distributed"],
-    "一致性": ["consistency"],
-    "共识": ["consensus"],
-    "锁": ["lock"],
-    "租约": ["lease"],
-    "版本戳": ["version stamp"],
-    "故障恢复": ["fault recovery"],
-    "网络": ["network"],
-    "通信": ["communication"],
-    "无线": ["wireless"],
-    "加密": ["encryption"],
-    "认证": ["authentication"],
-    "区块链": ["blockchain"],
-    "存储": ["storage"],
-    "缓存": ["cache"],
-    "调度": ["scheduling"],
-    "控制": ["control"],
-    "传感器": ["sensor"],
-    "机器人": ["robot"],
-    "芯片": ["chip"],
-    "半导体": ["semiconductor"],
-    "电路": ["circuit"],
-}
+DEFAULT_GLOSSARY_PATH = Path(__file__).resolve().parents[1] / "references" / "search-glossary.json"
 
-FIELD_CLASSIFICATIONS = {
-    "网络": {"cpc": ["H04L"], "ipc": ["H04L"]},
-    "数据处理": {"cpc": ["G06F"], "ipc": ["G06F"]},
-    "人工智能": {"cpc": ["G06N"], "ipc": ["G06N"]},
-    "机器学习": {"cpc": ["G06N20"], "ipc": ["G06N20"]},
-    "图像处理": {"cpc": ["G06T"], "ipc": ["G06T"]},
-    "通信": {"cpc": ["H04L", "H04W"], "ipc": ["H04L", "H04W"]},
-    "存储": {"cpc": ["G06F3/06"], "ipc": ["G06F3/06"]},
-    "控制": {"cpc": ["G05B"], "ipc": ["G05B"]},
-    "医疗": {"cpc": ["A61B"], "ipc": ["A61B"]},
-    "机器人": {"cpc": ["B25J"], "ipc": ["B25J"]},
-}
+
+def load_glossary(path: Path | None = None) -> tuple[dict[str, list[str]], dict[str, dict[str, list[str]]]]:
+    """从外置 JSON 加载中英术语与 IPC/CPC 领域映射表。"""
+    target = DEFAULT_GLOSSARY_PATH if path is None else Path(path)
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        raise InputContractError(f"无法读取检索词表：{target}：{exc}") from exc
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise InputContractError(f"检索词表含 BOM：{target}")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InputContractError(f"检索词表不是合法 UTF-8 JSON：{target}：{exc}") from exc
+    if not isinstance(payload, dict):
+        raise InputContractError("检索词表顶层必须是对象")
+    terms = payload.get("term_glossary")
+    fields = payload.get("field_classifications")
+    if not isinstance(terms, dict) or not isinstance(fields, dict):
+        raise InputContractError("检索词表缺少 term_glossary 或 field_classifications 对象")
+    return terms, fields
+
+
+# 模块级默认词表（保留向后兼容导出）
+TERM_GLOSSARY, FIELD_CLASSIFICATIONS = load_glossary(DEFAULT_GLOSSARY_PATH)
 
 SPLIT_RE = re.compile(r"[、，。；：;,:\n\r\t]+")
 SPACE_RE = re.compile(r"\s+")
@@ -474,11 +454,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="中国专利范本检索式生成器")
     parser.add_argument("--features", required=True, help="技术特征 JSON 文件")
     parser.add_argument("--output", required=True, help="检索清单 JSON 输出路径")
+    parser.add_argument("--glossary", type=Path, help="可选：自定义多领域检索词表 JSON")
     parser.add_argument("--limit", type=int, default=100, help="BigQuery 最大返回条数（1—1000）")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    global TERM_GLOSSARY, FIELD_CLASSIFICATIONS
     args = _build_parser().parse_args(argv)
     if not 1 <= args.limit <= 1000:
         print("错误：--limit 必须在 1—1000 之间", file=sys.stderr)
@@ -486,6 +468,8 @@ def main(argv: list[str] | None = None) -> int:
 
     input_path = Path(args.features)
     try:
+        if args.glossary is not None:
+            TERM_GLOSSARY, FIELD_CLASSIFICATIONS = load_glossary(args.glossary)
         features = json.loads(input_path.read_text(encoding="utf-8"))
         manifest = build_search_manifest(features, limit=args.limit)
     except FileNotFoundError:

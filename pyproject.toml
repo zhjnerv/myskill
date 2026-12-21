@@ -1,6 +1,6 @@
 [project]
 name = "cn-patent-agent-skills"
-version = "0.3.0"
+version = "0.4.1"
 description = "Lightweight Chinese patent drafting, review, drawing, and delivery skill package"
 readme = "README.md"
 requires-python = ">=3.10,<3.15"
@@ -16,7 +16,7 @@ docx = [
   "Pillow>=12.0.0",
   "pywin32>=311; platform_system == 'Windows'",
 ]
-dev = ["pytest>=7.0.0"]
+dev = ["pytest>=7.0.0", "ruff>=0.8.0"]
 
 [build-system]
 requires = ["setuptools>=82.0.1", "wheel"]

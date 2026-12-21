@@ -7,13 +7,51 @@
 from __future__ import annotations
 
 import binascii
+import importlib.util
 import json
+import os
 import struct
+import sys
 import zlib
 from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 DOMAIN_DIR = Path(__file__).resolve().parents[1] / "skills/cn-patent-diagram-generator/assets/stability/domain"
+_VERIFIER_MODULE = None
+
+
+def _load_verifier_module():
+    """加载正式附图验证器，用于探测本机是否已安装 drawio-skill。"""
+    global _VERIFIER_MODULE
+    if _VERIFIER_MODULE is None:
+        script = Path(__file__).resolve().parents[1] / "skills/cn-patent-diagram-generator/scripts/verify_patent_drawings.py"
+        spec = importlib.util.spec_from_file_location("patent_drawing_verifier_for_fixtures", script)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"无法加载附图验证器：{script}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        _VERIFIER_MODULE = module
+    return _VERIFIER_MODULE
+
+
+def stability_checker_env(tmp_dir: Path) -> dict[str, str] | None:
+    """本机缺外部 drawio-skill 时，仅在子进程 env 中注入纯 ASCII 受控桩。"""
+    verifier = _load_verifier_module()
+    try:
+        verifier.find_drawio_skill(None)
+        return None
+    except FileNotFoundError:
+        stub_root = tmp_dir / "_stub_drawio_skill"
+        validate_py = stub_root / "scripts" / "validate.py"
+        validate_py.parent.mkdir(parents=True, exist_ok=True)
+        validate_py.write_text(
+            'import json\nprint(json.dumps({"errors": 0, "warnings": 0, "findings": []}))\n',
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env["CN_PATENT_DRAWIO_SKILL_DIR"] = str(stub_root)
+        return env
 
 
 def _chunk(kind: bytes, payload: bytes) -> bytes:

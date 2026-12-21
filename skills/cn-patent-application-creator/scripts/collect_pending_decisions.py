@@ -10,6 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from cn_drafting_io import DraftingOutputGuard
+
+_REPO_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(_REPO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_REPO_SCRIPTS))
+from cn_patent_common.io_utils import (  # noqa: E402
+    FEATURE_CODE_RE,
+    feature_display_name as _feature_display_name,
+    sha256_file as _sha256_file,
+)
 from pending_file import (
     PENDING_FILENAME,
     PendingFileError,
@@ -39,11 +48,96 @@ def read_json_report(path: Path) -> dict[str, Any]:
 
 
 def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(8192), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return _sha256_file(path)
+
+
+def load_feature_names_with_paths(ledger_path: Path | None, reports: list[Path]) -> tuple[dict[str, str], list[Path]]:
+    """从显式 --feature-ledger 或输入报告绑定的来源中加载特征代码到名称的映射。"""
+    candidates: list[Path] = []
+    if ledger_path is not None:
+        candidates.append(ledger_path)
+    for report_path in reports:
+        try:
+            data = read_json_report(report_path)
+        except ValueError:
+            continue
+        for key in ("bound_sources", "sources"):
+            items = data.get(key)
+            if not isinstance(items, list):
+                continue
+            for entry in items:
+                if not isinstance(entry, dict) or entry.get("artifact_id") != "feature_ledger":
+                    continue
+                raw = entry.get("path")
+                if isinstance(raw, str) and raw.strip():
+                    p = Path(raw)
+                    candidates.append(p if p.is_absolute() else (report_path.parent / p))
+    names: dict[str, str] = {}
+    used_paths: list[Path] = []
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            payload = read_json_report(candidate)
+        except ValueError:
+            continue
+        features = payload.get("features")
+        if not isinstance(features, list):
+            continue
+        used_paths.append(candidate)
+        for feature in features:
+            if not isinstance(feature, dict):
+                continue
+            fid = feature.get("feature_id")
+            if isinstance(fid, str) and FEATURE_CODE_RE.fullmatch(fid):
+                names.setdefault(fid, _feature_display_name(feature))
+    return names, used_paths
+
+
+def load_feature_names(ledger_path: Path | None, reports: list[Path]) -> dict[str, str]:
+    names, _ = load_feature_names_with_paths(ledger_path, reports)
+    return names
+
+
+def _replace_feature_codes(text: str, feature_names: dict[str, str]) -> str:
+    return FEATURE_CODE_RE.sub(lambda match: feature_names.get(match.group(0), match.group(0)), text)
+
+
+def sanitize_feature_codes(decisions: list[dict[str, Any]], feature_names: dict[str, str]) -> list[dict[str, Any]]:
+    """把面向人工阅读的待决字段中的 F000 代码替换为区别特征名称；若仍残留则拒绝。"""
+    sanitized: list[dict[str, Any]] = []
+    unresolved: set[str] = set()
+    for decision in decisions:
+        updated = dict(decision)
+        target = dict(decision["target"]) if isinstance(decision.get("target"), dict) else {}
+        if isinstance(target.get("locator"), str):
+            target["locator"] = _replace_feature_codes(target["locator"], feature_names)
+            unresolved.update(FEATURE_CODE_RE.findall(target["locator"]))
+        updated["target"] = target
+        for field in ("question", "adopted_default"):
+            value = updated.get(field)
+            if isinstance(value, str):
+                replaced = _replace_feature_codes(value, feature_names)
+                unresolved.update(FEATURE_CODE_RE.findall(replaced))
+                updated[field] = replaced
+        options = updated.get("options")
+        if isinstance(options, list):
+            new_options = []
+            for item in options:
+                if isinstance(item, str):
+                    replaced = _replace_feature_codes(item, feature_names)
+                    unresolved.update(FEATURE_CODE_RE.findall(replaced))
+                    new_options.append(replaced)
+                else:
+                    new_options.append(item)
+            updated["options"] = new_options
+        sanitized.append(updated)
+    if unresolved:
+        codes = "、".join(sorted(unresolved))
+        raise ValueError(
+            f"待决内容仍包含区别特征代码：{codes}；请改用区别特征名称，或通过 --feature-ledger 提供映射。"
+        )
+    return sanitized
 
 
 
@@ -269,6 +363,11 @@ def main() -> int:
         type=Path,
         help="可选。把 choose 或 instruct 绑定到当前源稿哈希后才标为已落实；不证明语义上已经改对",
     )
+    parser.add_argument(
+        "--feature-ledger",
+        type=Path,
+        help="可选。提供特征台账以把待决文案中的 F000 内部代码替换为区别特征名称",
+    )
     args = parser.parse_args()
 
     try:
@@ -278,9 +377,12 @@ def main() -> int:
         print(str(exc), file=sys.stderr)
         return EXIT_INPUT_ERROR
 
-    input_paths = [Path(item) for item in args.report]
+    report_paths = [Path(item) for item in args.report]
+    input_paths = list(report_paths)
     if args.application_evidence:
         input_paths.append(Path(args.application_evidence))
+    if args.feature_ledger:
+        input_paths.append(Path(args.feature_ledger))
     output_paths = [Path(args.output), table_path]
     try:
         guard = DraftingOutputGuard(input_paths, output_paths)
@@ -291,7 +393,9 @@ def main() -> int:
     sources = []
     collected: dict[str, dict[str, Any]] = {}
     try:
-        for report_path in input_paths:
+        feature_names, ledger_paths = load_feature_names_with_paths(args.feature_ledger, report_paths)
+        guard.protect_inputs(ledger_paths)
+        for report_path in report_paths:
             data = read_json_report(report_path)
             pending = data.get("pending_decisions")
             if pending is None:
@@ -325,7 +429,7 @@ def main() -> int:
                 "count": count,
             })
         decisions, notes, retired = assign_ids(
-            suppress_routine_prompts(list(collected.values())), existing,
+            suppress_routine_prompts(sanitize_feature_codes(list(collected.values()), feature_names)), existing,
         )
         evidence_index, evidence_sources = index_application_evidence(
             Path(args.application_evidence) if args.application_evidence else None,

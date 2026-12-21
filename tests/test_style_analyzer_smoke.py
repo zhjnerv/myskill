@@ -111,6 +111,7 @@ def test_style_analyzer():
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
 
         print("=== 标准输出 ===")
@@ -119,14 +120,10 @@ def test_style_analyzer():
         if result.returncode != 0:
             print("=== 标准错误 ===")
             print(result.stderr)
-            return False
+        assert result.returncode == 0, f"风格分析器执行失败：{result.stderr}"
 
         # 验证输出
-        try:
-            style_guide = json.loads(output_file.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as e:
-            print(f"错误：JSON 解析失败：{e}")
-            return False
+        style_guide = json.loads(output_file.read_text(encoding="utf-8"))
 
         print("\n=== Style Guide Summary ===")
         print("Schema ID: {}".format(style_guide['schema_id']))
@@ -196,14 +193,10 @@ def test_style_analyzer():
             if not check:
                 all_passed = False
 
-        if all_passed:
-            print("\n[PASS] All tests passed")
-            return True
-        else:
-            print("\n[FAIL] Some tests failed")
-            return False
+        assert all_passed, "风格分析器存在未通过的检查项"
+        print("\n[PASS] All tests passed")
 
 
 if __name__ == "__main__":
-    success = test_style_analyzer()
-    sys.exit(0 if success else 1)
+    test_style_analyzer()
+    sys.exit(0)

@@ -55,10 +55,13 @@ def test_legal_sources_have_topic_router():
 def test_package_verifier_uses_shared_distribution_boundary():
     verifier = (ROOT / "scripts/verify_package.py").read_text(encoding="utf-8")
     installer = (ROOT / "scripts/install_codex_skill.py").read_text(encoding="utf-8")
+    policy = (ROOT / "scripts/cn_patent_common/package_policy.py").read_text(encoding="utf-8")
     assert "collect_source_files" in verifier
     assert "collect_source_files" in installer
-    assert "install_codex_skill.py" in verifier
-    assert ".local-case-archive" in installer
+    assert "from cn_patent_common import package_policy" in verifier
+    assert "from cn_patent_common import package_policy" in installer
+    assert ".local-case-archive" in policy
+    assert "SOURCE_SUFFIXES" in policy
     assert "SOURCE_SUFFIXES" in installer
 
 

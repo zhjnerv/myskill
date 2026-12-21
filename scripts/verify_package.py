@@ -7,14 +7,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# 安装器与验证器加载同一份分发策略；不复制规则，也不依赖工作区 PYTHONPATH。
-import importlib.util
-_policy_path = Path(__file__).resolve().with_name("install_codex_skill.py")
-_policy_spec = importlib.util.spec_from_file_location("cn_codex_install_policy", _policy_path)
-if _policy_spec is None or _policy_spec.loader is None:
-    raise RuntimeError(f"无法加载分发策略：{_policy_path}")
-_policy = importlib.util.module_from_spec(_policy_spec)
-_policy_spec.loader.exec_module(_policy)
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+from cn_patent_common import package_policy as _policy  # noqa: E402
+
 REQUIRED_SKILLS = _policy.REQUIRED_SKILLS
 collect_source_files = _policy.collect_source_files
 

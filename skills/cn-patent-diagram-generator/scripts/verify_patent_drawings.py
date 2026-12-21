@@ -19,6 +19,13 @@ from pathlib import Path
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+_REPO_SCRIPTS = SCRIPT_DIR.parents[2] / "scripts"
+if str(_REPO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_REPO_SCRIPTS))
+from cn_patent_common.io_utils import (  # noqa: E402
+    resolve_under as _resolve_under,
+    sha256_file as _sha256_file,
+)
 BRIEF_VALIDATOR = SCRIPT_DIR / "validate_drawing_brief.py"
 
 DEFAULT_NODE_TEXT_POLICY = {
@@ -73,7 +80,7 @@ brief_validator = load_module(BRIEF_VALIDATOR, "patent_drawing_brief_validator")
 
 
 def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return _sha256_file(path)
 
 
 def load_json(path: Path, label: str) -> dict[str, Any]:
@@ -87,13 +94,7 @@ def load_json(path: Path, label: str) -> dict[str, Any]:
 
 
 def resolve_under(case_dir: Path, raw: str, label: str) -> Path:
-    candidate = Path(raw)
-    candidate = candidate.resolve() if candidate.is_absolute() else (case_dir / candidate).resolve()
-    try:
-        candidate.relative_to(case_dir)
-    except ValueError as exc:
-        raise ValueError(f"{label}必须位于案件目录内：{raw}") from exc
-    return candidate
+    return _resolve_under(case_dir, raw, label, error_cls=ValueError)
 
 
 def parse_style(value: str) -> dict[str, str]:
@@ -601,8 +602,20 @@ def find_drawio_skill(raw: Path | None) -> Path:
     )
 
 
+BLOCKING_DRAWIO_LINT_WARNINGS = frozenset({
+    "W-EDGE-THROUGH-VERTEX",
+    "W-EDGE-CROSS",
+    "W-COMPRESSED",
+    "W-SIZE",
+    "W-POSITION",
+    "W-OVERLAP",
+})
+
+
 def run_drawio_lint(drawio_skill: Path, drawing: Path) -> dict[str, Any]:
-    command = [sys.executable, str(drawio_skill / "scripts/validate.py"), str(drawing), "--strict", "--json"]
+    # 不再透传 --strict：上游新增的启发式 warning（如 W-DECISION-EXIT）
+    # 由本脚本按 findings 的 severity 与 code 分级，避免无关警告击穿门禁。
+    command = [sys.executable, str(drawio_skill / "scripts/validate.py"), str(drawing), "--json"]
     # Draw.io 在 Windows 下可能仍向 stderr 输出系统代码页字节；使用替换策略
     # 保留 lint 退出码和 JSON 标准输出，避免解码异常掩盖真正的结构检查结果。
     result = subprocess.run(
@@ -614,11 +627,55 @@ def run_drawio_lint(drawio_skill: Path, drawing: Path) -> dict[str, Any]:
         timeout=60,
         check=False,
     )
+    parse_failed = False
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError:
-        payload = {"errors": 1, "warnings": 0, "findings": [{"code": "LINT-OUTPUT", "message": result.stdout + result.stderr}]}
-    return {"command": command, "exit_code": result.returncode, "report": payload}
+        parse_failed = True
+        payload = {
+            "errors": 1,
+            "warnings": 0,
+            "findings": [{"code": "LINT-OUTPUT", "severity": "error", "message": result.stdout + result.stderr}],
+        }
+    if not isinstance(payload, dict):
+        parse_failed = True
+        payload = {
+            "errors": 1,
+            "warnings": 0,
+            "findings": [{"code": "LINT-OUTPUT", "severity": "error", "message": "validate.py JSON 顶层不是对象"}],
+        }
+    raw_findings = payload.get("findings")
+    findings = raw_findings if isinstance(raw_findings, list) else []
+    blocking_findings: list[dict[str, Any]] = []
+    non_blocking_warnings: list[dict[str, Any]] = []
+    for item in findings:
+        if not isinstance(item, dict):
+            blocking_findings.append({"code": "LINT-OUTPUT", "severity": "error", "message": repr(item)})
+            continue
+        severity = str(item.get("severity") or "").lower()
+        code = str(item.get("code") or "")
+        if severity == "warning" and code not in BLOCKING_DRAWIO_LINT_WARNINGS:
+            non_blocking_warnings.append(item)
+        else:
+            blocking_findings.append(item)
+    reported_errors = int(payload.get("errors") or 0) if isinstance(payload.get("errors"), (int, bool)) else 0
+    if not raw_findings and reported_errors > 0:
+        blocking_findings.append({"code": "LINT-ERRORS", "severity": "error", "message": f"validate.py 报告 {reported_errors} 个错误"})
+    blocking_passed = (
+        not parse_failed
+        and result.returncode == 0
+        and reported_errors == 0
+        and not blocking_findings
+    )
+    return {
+        "command": command,
+        "exit_code": 0 if blocking_passed else (result.returncode or 1),
+        "raw_exit_code": result.returncode,
+        "report": payload,
+        "blocking_findings": blocking_findings,
+        "non_blocking_warnings": non_blocking_warnings,
+        "blocking_passed": blocking_passed,
+    }
 
 
 def png_info(path: Path, white_threshold: int = 245) -> dict[str, Any]:
@@ -784,8 +841,8 @@ def verify_drawio(
     ))
 
     lint = run_drawio_lint(drawio_skill, path)
-    if lint["exit_code"] != 0 or lint["report"].get("errors") or lint["report"].get("warnings"):
-        error("DRAWING-LINT", "drawio-skill validate.py --strict 未通过")
+    if not lint.get("blocking_passed", False):
+        error("DRAWING-LINT", "drawio-skill 结构或核心几何检查未通过")
 
     return {
         "path": str(path),

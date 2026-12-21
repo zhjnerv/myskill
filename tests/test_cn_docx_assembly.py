@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -827,18 +828,37 @@ def test_normalize_formula_with_latex_symbols():
     parsed = module.FormulaParser("{a,b}").parse()
     assert parsed.kind == "delimiter" and parsed.value == "{}"
 
-    # 6. 不支持的宏报错
-    with pytest.raises(ValueError) as exc_info:
-        module.normalize_formula(r"\frac{a}{b}")
-    assert r"\frac" in str(exc_info.value)
+    # 6. 结构宏与修饰宏直接编译为原生 OMML，不含反斜杠
+    ns = {"m": "http://schemas.openxmlformats.org/officeDocument/2006/math"}
+    frac_xml = etree.tostring(module.build_omath(r"\frac{\sqrt{x+1}}{\bar{x}+\text{基准}}"))
+    assert b"\\" not in frac_xml
+    frac_root = etree.fromstring(frac_xml)
+    assert len(frac_root.xpath(".//m:f", namespaces=ns)) == 1
+    assert len(frac_root.xpath(".//m:rad", namespaces=ns)) == 1
+    assert len(frac_root.xpath(".//m:acc", namespaces=ns)) == 1
+    assert len(frac_root.xpath(".//m:nor", namespaces=ns)) == 1
 
+    cube_root = etree.tostring(module.build_omath(r"\sqrt[3]{a+b}"))
+    assert b"\\" not in cube_root
+    assert len(etree.fromstring(cube_root).xpath(".//m:rad/m:deg", namespaces=ns)) == 1
+
+    hat_xml = etree.tostring(module.build_omath(r"\hat{y}_i"))
+    assert b"\\" not in hat_xml
+    assert len(etree.fromstring(hat_xml).xpath(".//m:acc", namespaces=ns)) == 1
+    assert len(etree.fromstring(hat_xml).xpath(".//m:sSub", namespaces=ns)) == 1
+
+    # 7. 未支持的宏与转义仍然报错
     with pytest.raises(ValueError) as exc_info:
         module.normalize_formula(r"TTL\_inv")
     assert r"\_" in str(exc_info.value)
 
     with pytest.raises(ValueError) as exc_info:
-        module.normalize_formula(r"\hat{y}")
-    assert r"\hat" in str(exc_info.value)
+        module.normalize_formula(r"\unknowncmd{a}")
+    assert r"\unknowncmd" in str(exc_info.value)
+
+    with pytest.raises(ValueError) as exc_info:
+        module.normalize_formula(r"\begin{matrix}a\end{matrix}")
+    assert r"\begin" in str(exc_info.value)
 
 
 def test_normalize_formula_build_omath_with_latex_symbols(tmp_path):
@@ -1043,9 +1063,14 @@ def test_review_marks_come_from_pending_json_and_leave_sources_and_title_clean(t
     with ZipFile(review) as archive:
         review_xml = archive.read("word/document.xml").decode("utf-8")
         review_core = archive.read("docProps/core.xml").decode("utf-8")
+        review_comments_xml = archive.read("word/comments.xml").decode("utf-8")
     with ZipFile(submission) as archive:
+        submission_names = set(archive.namelist())
         submission_xml = archive.read("word/document.xml").decode("utf-8")
         submission_core = archive.read("docProps/core.xml").decode("utf-8")
+    assert "word/comments.xml" not in submission_names
+    assert "commentReference" not in submission_xml
+    assert "commentReference" in review_xml
     visible = (
         "权利要求1是否保留弹性连接？",
         "保留弹性连接",
@@ -1059,33 +1084,91 @@ def test_review_marks_come_from_pending_json_and_leave_sources_and_title_clean(t
         "按保守默认继续撰写",
         "暂停并补检索",
         "当前稿已经按",
-        "【/待决】",
     )
     for snippet in visible:
-        assert snippet in review_xml
+        assert snippet in review_comments_xml
+        assert snippet not in review_xml
         assert snippet not in submission_xml
     for mark in ("【待决-D010】", "【待决-D011】", "【待决-D012】", "【待决-D013】"):
         assert mark not in review_xml
+        assert mark not in review_comments_xml
         assert mark not in submission_xml
+    assert 'w:author="Mr.Smith"' in review_comments_xml
+    assert "【待决】" not in review_xml
     assert "【待决" not in submission_xml
     assert 'w:val="yellow"' not in submission_xml
     assert "【待决" not in review_core
     assert "【待决" not in submission_core
     review_doc = Document(review)
-    assert all("【待决" not in paragraph.text for paragraph in review_doc.paragraphs if "一种测试" in paragraph.text)
-    notes = [paragraph.text for paragraph in review_doc.paragraphs if paragraph.text.startswith("【待决】")]
-    assert len(notes) == 4
-    for paragraph in review_doc.paragraphs:
-        if not paragraph.text.startswith("【待决】"):
-            continue
-        numid = paragraph._p.find(qn("w:pPr")).find(qn("w:numPr")).find(qn("w:numId"))
-        assert numid.get(qn("w:val")) == "0"
+    assert all("【待决" not in paragraph.text for paragraph in review_doc.paragraphs)
     for report in (review_work / "docx-assembly-report.json", submission_work / "docx-assembly-report.json"):
         verified = subprocess.run(
             [sys.executable, str(verify_script), "--report", str(report)],
             capture_output=True, text=True,
         )
         assert verified.returncode == 0, verified.stdout + verified.stderr
+
+    # 自定义批注人验证
+    custom_review = clean_case / "custom-review.docx"
+    custom_work = clean_case / "custom-review-work"
+    custom_res = subprocess.run(
+        [sys.executable, str(script_path), "--case-dir", str(clean_case),
+         "--output", str(custom_review), "--copy", "review",
+         "--pending-decisions", str(pending_path),
+         "--comment-author", "代理师张三", "--work-dir", str(custom_work)],
+        capture_output=True, text=True,
+    )
+    assert custom_res.returncode == 0, custom_res.stderr
+    with ZipFile(custom_review) as archive:
+        assert 'w:author="代理师张三"' in archive.read("word/comments.xml").decode("utf-8")
+    custom_verified = subprocess.run(
+        [sys.executable, str(verify_script), "--report", str(custom_work / "docx-assembly-report.json")],
+        capture_output=True, text=True,
+    )
+    assert custom_verified.returncode == 0, custom_verified.stdout + custom_verified.stderr
+
+    # 篡改批注作者后复验必须失败
+    tampered = clean_case / "tampered-review.docx"
+    with ZipFile(review) as src, ZipFile(tampered, "w") as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename == "word/comments.xml":
+                data = data.decode("utf-8").replace('w:author="Mr.Smith"', 'w:author="Other"').encode("utf-8")
+            dst.writestr(item, data)
+    tampered_report = json.loads((review_work / "docx-assembly-report.json").read_text(encoding="utf-8"))
+    tampered_report["output"] = str(tampered)
+    tampered_report["output_sha256"] = hashlib.sha256(tampered.read_bytes()).hexdigest()
+    tampered_report_path = review_work / "tampered-report.json"
+    tampered_report_path.write_text(json.dumps(tampered_report, ensure_ascii=False), encoding="utf-8")
+    tampered_verify = subprocess.run(
+        [sys.executable, str(verify_script), "--report", str(tampered_report_path)],
+        capture_output=True, text=True,
+    )
+    assert tampered_verify.returncode == 2
+    assert "DOCX-PENDING-COMMENTS" in tampered_verify.stdout
+
+    # 含 F001 特征代码的待决内容必须拒绝注入
+    with_code = {
+        "decisions": [{
+            "id": "D015",
+            "target": {"kind": "claim", "locator": "权利要求1"},
+            "question": "区别特征 F001 是否保留？",
+            "adopted_default": "保留",
+            "options": ["保留", "删除"],
+        }]
+    }
+    with_code_path = tmp_path / "with-code.json"
+    with_code_path.write_text(json.dumps(with_code, ensure_ascii=False), encoding="utf-8")
+    code_rejected = subprocess.run(
+        [sys.executable, str(script_path), "--case-dir", str(clean_case),
+         "--output", str(clean_case / "code-rejected.docx"), "--copy", "review",
+         "--pending-decisions", str(with_code_path),
+         "--work-dir", str(clean_case / "code-rejected-work")],
+        capture_output=True, text=True,
+    )
+    assert code_rejected.returncode != 0
+    assert "区别特征代码" in code_rejected.stderr
+
     incomplete = dict(pending)
     incomplete["decisions"] = [{
         "id": "D014",
@@ -1130,12 +1213,24 @@ def test_pending_injection_must_be_decidable_without_other_files(tmp_path):
         }]
     }, ensure_ascii=False), encoding="utf-8")
     note = ASSEMBLER.render_pending_note(ASSEMBLER.load_review_injections(path)[0])
-    assert note.startswith("【待决】")
-    assert note.endswith("【/待决】")
+    assert "位置：权利要求1。" in note
     assert "D001" not in note
+    assert "【待决】" not in note
     assert "权利要求1是否保留弹性连接？" in note
     assert "当前稿已经按「保留弹性连接」处理" in note
     assert "改为刚性连接" in note
+
+    path.write_text(json.dumps({
+        "decisions": [{
+            "id": "D002",
+            "target": {"kind": "ledger", "locator": "区别特征：F001"},
+            "question": "F001 是否保留？",
+            "adopted_default": "保留",
+            "options": ["保留", "删除"],
+        }]
+    }, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ValueError, match="区别特征代码"):
+        ASSEMBLER.load_review_injections(path)
 
 
 def test_application_pending_is_inserted_beside_its_claim():
@@ -1162,3 +1257,112 @@ def test_application_pending_is_inserted_beside_its_claim():
     applicant = dict(item, id="D004", locator="applicant", question="申请人是否为甲公司？")
     notes = ASSEMBLER.plan_review_notes(claims, specification, [applicant], "review")
     assert notes["lead"][0]["locator"] == "applicant"
+
+
+def test_specification_single_flow_is_allowed_and_bad_sectioning_rejected(tmp_path):
+    """single_flow 范本不拆实施例1标题时可组装；分节式以实施例2开头或无引导段仍拒绝。"""
+    import subprocess
+
+    case_dir = tmp_path / "single-flow"
+    source_dir = case_dir / "02-申请文件"
+    source_dir.mkdir(parents=True)
+    _write_test_template(case_dir / "输出模版.docx")
+    (source_dir / "权利要求书.md").write_text("# 权利要求书\n\n1. 一种装置。\n", encoding="utf-8")
+    (source_dir / "说明书摘要.md").write_text("# 测试装置\n\n摘要正文。\n\n摘要附图：图1。\n", encoding="utf-8")
+    (source_dir / "说明书附图.md").write_text("## 图1 结构图\n![](fig1.png)\n", encoding="utf-8")
+    Image.new("RGB", (100, 100), "white").save(source_dir / "fig1.png")
+    (source_dir / "说明书.md").write_text(
+        "# 测试装置\n\n## 技术领域\n\n测试领域。\n\n## 背景技术\n\n测试背景。\n\n"
+        "## 发明内容\n\n本发明提供测试装置。\n\n## 附图说明\n\n图1为结构示意图。\n\n图中：100-主体。\n\n"
+        "## 具体实施方式\n\n以下结合附图描述本发明的实施例。\n\n如图1所示，主体100执行处理。\n",
+        encoding="utf-8",
+    )
+    out = case_dir / "single.docx"
+    work = case_dir / "work"
+    script_path = ROOT / "skills/cn-patent-application-creator/scripts/assemble_application_docx.py"
+    verify_script = ROOT / "skills/cn-patent-application-creator/scripts/verify_docx_assembly.py"
+    res = subprocess.run(
+        [sys.executable, str(script_path), "--case-dir", str(case_dir), "--output", str(out), "--work-dir", str(work)],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    verified = subprocess.run(
+        [sys.executable, str(verify_script), "--report", str(work / "docx-assembly-report.json")],
+        capture_output=True, text=True,
+    )
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+    # 以实施例2开头必须拒绝
+    bad_heading_items = [
+        ASSEMBLER.SpecItem("heading", "附图说明"),
+        ASSEMBLER.SpecItem("body", "图1为结构示意图。"),
+        ASSEMBLER.SpecItem("body", "图中：100-主体。"),
+        ASSEMBLER.SpecItem("heading", "具体实施方式"),
+        ASSEMBLER.SpecItem("body", "以下结合附图描述本发明的实施例。"),
+        ASSEMBLER.SpecItem("heading", "实施例2。"),
+        ASSEMBLER.SpecItem("body", "如图1所示，主体100执行处理。"),
+    ]
+    figures = [ASSEMBLER.FigureSpec(1, "结构示意图", source_dir / "fig1.png")]
+    with pytest.raises(ValueError, match="实施例1"):
+        ASSEMBLER.validate_specification_structure(bad_heading_items, figures)
+
+    # 缺少引导段必须拒绝
+    no_intro_items = [
+        ASSEMBLER.SpecItem("heading", "附图说明"),
+        ASSEMBLER.SpecItem("body", "图1为结构示意图。"),
+        ASSEMBLER.SpecItem("body", "图中：100-主体。"),
+        ASSEMBLER.SpecItem("heading", "具体实施方式"),
+        ASSEMBLER.SpecItem("body", "直接开始写正文，没有引导说明。"),
+    ]
+    with pytest.raises(ValueError, match="引导段"):
+        ASSEMBLER.validate_specification_structure(no_intro_items, figures)
+
+
+def test_markdown_table_with_inline_math_assembles_at_spec_end(tmp_path):
+    """说明书末尾的 GFM 管道表格转为带框线 Word 原生表格，单元格支持行内 OMML 公式。"""
+    import json
+    import subprocess
+
+    case_dir = tmp_path / "table-case"
+    source_dir = case_dir / "02-申请文件"
+    source_dir.mkdir(parents=True)
+    _write_test_template(case_dir / "输出模版.docx")
+    (source_dir / "权利要求书.md").write_text("# 权利要求书\n\n1. 一种检测装置。\n", encoding="utf-8")
+    (source_dir / "说明书摘要.md").write_text("# 检测装置\n\n摘要正文。\n\n摘要附图：图1。\n", encoding="utf-8")
+    (source_dir / "说明书附图.md").write_text("## 图1 结构图\n![](fig1.png)\n", encoding="utf-8")
+    Image.new("RGB", (100, 100), "white").save(source_dir / "fig1.png")
+    (source_dir / "说明书.md").write_text(
+        "# 检测装置\n\n## 技术领域\n\n检测领域。\n\n## 背景技术\n\n背景。\n\n"
+        "## 发明内容\n\n本发明提供检测装置。\n\n## 附图说明\n\n图1为结构示意图。\n\n图中：100-主体。\n\n"
+        "## 具体实施方式\n\n以下结合附图描述本发明的实施例。\n\n如图1所示，主体100参数如下表所示：\n\n"
+        "| 参数 | 公式 | 范围 |\n"
+        "| --- | :---: | ---: |\n"
+        "| 修正值 | $\\frac{a_i}{b}$ | 0.5-1.5 |\n"
+        "| 偏差 | $\\hat{y}$ | 0-2 |\n",
+        encoding="utf-8",
+    )
+    out = case_dir / "table.docx"
+    work = case_dir / "work"
+    script_path = ROOT / "skills/cn-patent-application-creator/scripts/assemble_application_docx.py"
+    verify_script = ROOT / "skills/cn-patent-application-creator/scripts/verify_docx_assembly.py"
+    res = subprocess.run(
+        [sys.executable, str(script_path), "--case-dir", str(case_dir), "--output", str(out), "--work-dir", str(work)],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    report = json.loads((work / "docx-assembly-report.json").read_text(encoding="utf-8"))
+    assert report["counts"]["tables"] == 1
+    assert report["counts"]["native_word_math_objects"] == 2
+    with ZipFile(out) as archive:
+        xml = archive.read("word/document.xml").decode("utf-8")
+    assert "<w:tbl>" in xml or "<w:tbl " in xml
+    assert "w:tblBorders" in xml
+    assert "修正值" in xml
+    assert "0.5-1.5" in xml
+    assert "m:f" in xml
+    assert "m:acc" in xml
+    verified = subprocess.run(
+        [sys.executable, str(verify_script), "--report", str(work / "docx-assembly-report.json")],
+        capture_output=True, text=True,
+    )
+    assert verified.returncode == 0, verified.stdout + verified.stderr

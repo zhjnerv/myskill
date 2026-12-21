@@ -12,6 +12,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+_REPO_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(_REPO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_REPO_SCRIPTS))
+from cn_patent_common.io_utils import (  # noqa: E402
+    resolve_under as _resolve_under,
+    sha256_file as _sha256_file,
+)
+
 SCHEMA_ID = "cn-patent-drawing-brief/v2"
 SCHEMA_ID_V3 = "cn-patent-drawing-brief/v3"
 SCHEMA_ID_V4 = "cn-patent-drawing-brief/v4"
@@ -44,17 +52,11 @@ def load_json(path: Path) -> dict[str, Any]:
 
 
 def resolve_under(case_dir: Path, raw: str, label: str) -> Path:
-    candidate = Path(raw)
-    candidate = candidate.resolve() if candidate.is_absolute() else (case_dir / candidate).resolve()
-    try:
-        candidate.relative_to(case_dir)
-    except ValueError as exc:
-        raise ValueError(f"{label}必须位于案件目录内：{raw}") from exc
-    return candidate
+    return _resolve_under(case_dir, raw, label, error_cls=ValueError)
 
 
 def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return _sha256_file(path)
 
 
 def compact_text(value: str) -> str:

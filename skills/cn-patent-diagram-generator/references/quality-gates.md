@@ -4,7 +4,7 @@
 
 - **技术内容生产者**：专利起草工作流，输出 `cn-patent-drawing-brief/v4`。
 - **图面生产者**：`drawio-skill`，输出 `.drawio` 和官方 CLI 导出图。
-- **结构验证器**：`drawio-skill/scripts/validate.py --strict --json`。
+- **结构验证器**：`drawio-skill/scripts/validate.py --json`（由领域验证器按 `severity` 与阻断码分级：结构错误与重叠、穿节点、线交叉、压缩、负坐标/零尺寸等核心几何警告阻断，其余上游启发式警告记入 `non_blocking_warnings`）。
 - **专利领域验证器**：`scripts/verify_patent_drawings.py`，复算合同、标记、拓扑、配色、导出和视觉记录。
 - **视觉验证者**：人工或具备视觉能力的独立审阅者，查看官方 CLI 导出的最终 PNG，写入 `cn-patent-drawing-visual-review/v2`。
 

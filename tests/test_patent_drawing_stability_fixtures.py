@@ -15,12 +15,14 @@ CHECKER_SCRIPT = SKILL_DIR / "scripts" / "check_stability_evidence.py"
 POSITIVE_REPORT = SKILL_DIR / "assets/stability/positive-final-verification-v4.json"
 
 
-def _run_checker(args):
+def _run_checker(args, *, env=None):
     result = subprocess.run(
         [sys.executable, str(CHECKER_SCRIPT), *args],
         cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        env=env,
     )
     return result
 
@@ -121,12 +123,13 @@ def test_stability_fixtures(tmp_path):
     cases = contract.get("cases", [])
     checkers = {item["id"]: item for item in contract.get("checkers", [])}
     materialized = domain_fixtures.materialize_domain(tmp_path / "domain")
+    env = domain_fixtures.stability_checker_env(tmp_path)
 
     for case in cases:
         for checker_id in case.get("checker_ids", []):
             case_for_checker = dict(case)
             case_for_checker["checker_ids"] = [checker_id]
-            result = _run_checker(_expand_case(case_for_checker, checkers, materialized))
+            result = _run_checker(_expand_case(case_for_checker, checkers, materialized), env=env)
             assert result.returncode == case.get("expected_exit_code", 0), (
                 f"Case {case['id']} with checker {checker_id} failed. Output: {result.stdout} {result.stderr}"
             )
@@ -146,6 +149,7 @@ def test_geometry_checker_rejects_shell_report_and_file_drift(tmp_path):
     shell = tmp_path / "shell.json"
     shell.write_text('{"figures":[{"drawio":{}}]}\n', encoding="utf-8")
     domain = domain_fixtures.materialize_domain(tmp_path / "domain")
+    env = domain_fixtures.stability_checker_env(tmp_path)
     for constraint in (
         "PATENT-DRAWING-NODE-TEXT-FIT",
         "PATENT-DRAWING-VERTICAL-SPACING",
@@ -158,14 +162,14 @@ def test_geometry_checker_rejects_shell_report_and_file_drift(tmp_path):
             "--constraint", constraint,
             "--observable", "domain-observable",
             "--measurement", "domain-pass",
-        ])
+        ], env=env)
         assert shell_result.returncode == 3, constraint + shell_result.stdout
         # 上下文齐全时也必须拒绝空壳报告，不能仅靠缺 manifest 让反例通过。
-        bound_shell = _run_checker(_domain_args(shell, constraint, domain))
+        bound_shell = _run_checker(_domain_args(shell, constraint, domain), env=env)
         assert bound_shell.returncode == 3, constraint + bound_shell.stdout
         assert "missing-domain-artifact" not in bound_shell.stdout
 
-        legal = _run_checker(_domain_args(POSITIVE_REPORT, constraint, domain))
+        legal = _run_checker(_domain_args(POSITIVE_REPORT, constraint, domain), env=env)
         assert legal.returncode == 0, constraint + legal.stdout + legal.stderr
 
     report = json.loads(POSITIVE_REPORT.read_text(encoding="utf-8"))
@@ -173,7 +177,7 @@ def test_geometry_checker_rejects_shell_report_and_file_drift(tmp_path):
         figure["drawio"]["sha256"] = "0" * 64
     changed_report = tmp_path / "numbers.json"
     changed_report.write_text(json.dumps(report), encoding="utf-8")
-    numbers = _run_checker(_domain_args(changed_report, "PATENT-DRAWING-NODE-TEXT-FIT", domain))
+    numbers = _run_checker(_domain_args(changed_report, "PATENT-DRAWING-NODE-TEXT-FIT", domain), env=env)
     assert numbers.returncode == 3, numbers.stdout
     assert "report-drawio-sha-mismatch" in numbers.stdout
 
@@ -183,13 +187,14 @@ def test_geometry_checker_rejects_shell_report_and_file_drift(tmp_path):
         domain,
         manifest=domain / "boundary-manifest.json",
         brief=domain / "boundary-png-brief.json",
-    ))
+    ), env=env)
     assert boundary.returncode == 0, boundary.stdout + boundary.stderr
 
 
 def test_distinct_figures_and_full_source_set(tmp_path):
     """两张不同附图可以通过；只动第二张或非首个来源必须失败，且不会补造缺文件。"""
     domain = domain_fixtures.materialize_domain(tmp_path / "domain")
+    env = domain_fixtures.stability_checker_env(tmp_path)
     manifest = domain / "legal-manifest.json"
     visual = domain / "legal-visual.json"
     figure1 = (domain / "figure-1.drawio.txt").read_bytes()
@@ -204,7 +209,7 @@ def test_distinct_figures_and_full_source_set(tmp_path):
         "PATENT-DRAWING-PNG-MARGIN",
         "PATENT-DRAWING-OFFICIAL-EXPORT",
     ):
-        result = _run_checker(_domain_args(POSITIVE_REPORT, constraint, domain))
+        result = _run_checker(_domain_args(POSITIVE_REPORT, constraint, domain), env=env)
         assert result.returncode == 0, constraint + result.stdout + result.stderr
     visual_result = _run_checker(_domain_args(
         POSITIVE_REPORT,
@@ -212,19 +217,19 @@ def test_distinct_figures_and_full_source_set(tmp_path):
         domain,
         visual=visual,
         include_brief=False,
-    ))
+    ), env=env)
     assert visual_result.returncode == 0, visual_result.stdout + visual_result.stderr
 
     drawio2 = domain / "figure-2.drawio.txt"
     drawio2.write_text(drawio2.read_text(encoding="utf-8").replace("#EAF2F8", "#FF0000"), encoding="utf-8")
     assert (domain / "figure-1.drawio.txt").read_bytes() == figure1
-    changed = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-COLOR", domain))
+    changed = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-COLOR", domain), env=env)
     assert changed.returncode == 3, changed.stdout
     assert "figure-2" in changed.stdout
     drawio2.write_bytes(figure2)
 
     drawio2.unlink()
-    missing_drawio = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-NODE-SHAPE", domain))
+    missing_drawio = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-NODE-SHAPE", domain), env=env)
     assert missing_drawio.returncode == 3, missing_drawio.stdout
     assert "missing-domain-artifact" in missing_drawio.stdout
     assert not drawio2.exists()
@@ -236,18 +241,18 @@ def test_distinct_figures_and_full_source_set(tmp_path):
     omitted.write_text(json.dumps(manifest_data), encoding="utf-8")
     omitted_result = _run_checker(_domain_args(
         POSITIVE_REPORT, "PATENT-DRAWING-COLOR", domain, manifest=omitted,
-    ))
+    ), env=env)
     assert omitted_result.returncode == 3, omitted_result.stdout
     assert "figure-coverage" in omitted_result.stdout
 
     png_path = domain / "figure-2-margin-10.png"
     png_path.write_bytes(domain_fixtures.synthesize_png(36, 34, 10, [48, 48, 48]))
     assert (domain / "figure-1-margin-10.png").read_bytes() == png1
-    changed_png = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-PNG-MARGIN", domain))
+    changed_png = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-PNG-MARGIN", domain), env=env)
     assert changed_png.returncode == 3, changed_png.stdout
     assert "figure-2" in changed_png.stdout
     png_path.unlink()
-    missing_png = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-PNG-MARGIN", domain))
+    missing_png = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-PNG-MARGIN", domain), env=env)
     assert missing_png.returncode == 3, missing_png.stdout
     assert "missing-domain-artifact" in missing_png.stdout
     assert not png_path.exists()
@@ -257,7 +262,7 @@ def test_distinct_figures_and_full_source_set(tmp_path):
     original_claims = claims.read_text(encoding="utf-8")
     specification = (domain / "technical-source.txt").read_bytes()
     claims.write_text(original_claims + "补充一句。\n", encoding="utf-8")
-    changed_source = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-COLOR", domain))
+    changed_source = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-COLOR", domain), env=env)
     assert changed_source.returncode == 3, changed_source.stdout
     assert "source-hash-mismatch:claims" in changed_source.stdout
     assert "source-hash-mismatch:specification" not in changed_source.stdout
@@ -266,13 +271,13 @@ def test_distinct_figures_and_full_source_set(tmp_path):
 
     empty = tmp_path / "empty.json"
     empty.write_text('{"figures":[]}\n', encoding="utf-8")
-    empty_result = _run_checker(_domain_args(empty, "PATENT-DRAWING-COLOR", domain))
+    empty_result = _run_checker(_domain_args(empty, "PATENT-DRAWING-COLOR", domain), env=env)
     assert empty_result.returncode == 3, empty_result.stdout
 
     export = json.loads((domain / "figure-2-export.json").read_text(encoding="utf-8"))
     export["outputs"]["png"]["sha256"] = "0" * 64
     (domain / "figure-2-export.json").write_text(json.dumps(export), encoding="utf-8")
-    changed_export = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-OFFICIAL-EXPORT", domain))
+    changed_export = _run_checker(_domain_args(POSITIVE_REPORT, "PATENT-DRAWING-OFFICIAL-EXPORT", domain), env=env)
     assert changed_export.returncode == 3, changed_export.stdout
     assert "figure-2" in changed_export.stdout
 
@@ -286,6 +291,6 @@ def test_distinct_figures_and_full_source_set(tmp_path):
         domain,
         visual=partial_visual,
         include_brief=False,
-    ))
+    ), env=env)
     assert missing_visual.returncode == 3, missing_visual.stdout
     assert "figure-coverage" in missing_visual.stdout

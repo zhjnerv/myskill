@@ -235,7 +235,7 @@ python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-diagram-generator/
 - source→target 直接连接、原生线条文字和独立标签文本框；
 - A4归一化字号、每行汉字数、外框/文字块高度比例、圆柱节点语义、关系标签字号与上下净空、文本容量和扣除关系标签及箭头头部后的2—3倍字体行高纵向空白；
 - 图型配色、渐变和阴影；
-- drawio-skill `validate.py --strict`；
+- drawio-skill `validate.py --json`（阻断结构错误与核心几何警告：重叠、穿节点、线交叉、压缩、负坐标/零尺寸；其余上游启发式警告记入 `non_blocking_warnings`）；
 - Draw.io Desktop CLI 导出证据；
 - PNG DPI、图形边界白边、导出哈希和视觉复核新鲜度；
 - v4合同的唯一问题、阅读层级、复杂度预算、独立线路通道、正常/异常出口和图文表达范围；

@@ -12,6 +12,16 @@ from typing import Any
 
 from cn_drafting_io import DraftingOutputGuard
 
+_REPO_SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
+if str(_REPO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_REPO_SCRIPTS))
+from cn_patent_common.claims_parser import parse_numbered_claims as _parse_numbered_claims  # noqa: E402
+from cn_patent_common.io_utils import (  # noqa: E402
+    read_utf8_no_bom as _read_utf8_no_bom,
+    resolve_under as _resolve_under,
+    sha256_file as _sha256_file,
+)
+
 SCHEMA_ID = "cn-patent-claim-architecture/v1"
 REPORT_SCHEMA_ID = "cn-patent-claim-architecture-validation/v1"
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -29,17 +39,11 @@ class ArchitectureError(ValueError):
 
 
 def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return _sha256_file(path)
 
 
 def read_utf8(path: Path, label: str) -> str:
-    raw = path.read_bytes()
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raise ArchitectureError(f"{label}含 BOM，必须使用 UTF-8 无 BOM")
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ArchitectureError(f"{label}不是有效 UTF-8：{path}") from exc
+    return _read_utf8_no_bom(path, label, error_cls=ArchitectureError)
 
 
 def load_json(path: Path, label: str) -> dict[str, Any]:
@@ -50,13 +54,7 @@ def load_json(path: Path, label: str) -> dict[str, Any]:
 
 
 def resolve_under(case_dir: Path, raw: str, label: str) -> Path:
-    candidate = Path(raw)
-    candidate = candidate.resolve() if candidate.is_absolute() else (case_dir / candidate).resolve()
-    try:
-        candidate.relative_to(case_dir)
-    except ValueError as exc:
-        raise ArchitectureError(f"{label}必须位于案件目录内：{raw}") from exc
-    return candidate
+    return _resolve_under(case_dir, raw, label, error_cls=ArchitectureError)
 
 
 def normalize(value: str) -> str:
@@ -64,18 +62,17 @@ def normalize(value: str) -> str:
 
 
 def parse_claims(text: str) -> dict[int, str]:
-    claims: dict[int, list[str]] = {}
-    current: int | None = None
-    for line in text.splitlines():
-        match = CLAIM_RE.match(line)
-        if match:
-            current = int(match.group(1).translate(str.maketrans("０１２３４５６７８９", "0123456789")))
-            if current in claims:
-                raise ArchitectureError(f"权利要求编号重复：{current}")
-            claims[current] = [match.group(2).strip()]
-        elif current is not None and line.strip():
-            claims[current].append(line.strip())
-    return {number: "\n".join(lines) for number, lines in claims.items()}
+    return _parse_numbered_claims(
+        text,
+        require_heading=False,
+        allow_cjk_digits=True,
+        allow_alt_delimiters=True,
+        require_contiguous=False,
+        join_with="\n",
+        strip_continuation=True,
+        reject_leading_text=False,
+        error_cls=ArchitectureError,
+    )
 
 
 def claim_references(text: str) -> list[int]:
