@@ -8,6 +8,8 @@ qu-ai-wei는 AI 글에서 자주 보이는 증상이 있는 **간체 중국어**
 
 README는 여러 언어로 제공되지만, skill 자체는 본문이 간체 중국어인 글을 편집합니다. 필요한 제품명, 기술 용어, 약어와 그 밖의 삽입 용어는 원문 그대로 유지합니다.
 
+독자가 글을 읽는 목적에 맞춰 다듬습니다. 안내문에서는 각 단계가 누구에게 해당하는지 먼저 밝히고, 설명문에서는 주장과 근거를 가까이 둡니다. 경험담에서는 글쓴이 특유의 표현과 호흡을 살립니다. 완성한 원고 한 편을 드립니다.
+
 ## 데모
 
 [중국어 간체 원고 세 편과 각각의 수정본을 비교해 보세요](../README.md#看效果). 마음에 드는 글을 고른 뒤 어느 쪽이 qu-ai-wei를 사용했는지 확인할 수 있습니다. [편집 예시](../references/examples.md)도 참고하세요.
@@ -22,7 +24,7 @@ npx skills@1.10.1 add https://github.com/LifelongLazyLearner/qu-ai-wei
 
 1.10.1은 설치 도구의 버전입니다. 위 명령은 GitHub의 `main` 브랜치에서 스킬을 설치합니다. 업데이트하거나 누락된 파일을 복구하려면 직접 수정한 파일을 백업한 뒤 원래 프로젝트에서 같은 명령을 실행하고 같은 도구를 선택하세요. 전역 설치라면 `-g`를 추가하세요.
 
-특정 [릴리스](https://github.com/LifelongLazyLearner/qu-ai-wei/releases)를 설치하려면 URL 끝에 `/tree/v0.10.1`처럼 태그를 붙이세요. 태그를 고정하면 업데이트해도 해당 버전이 유지됩니다. skills.sh 미리 보기는 늦게 갱신될 수 있습니다. 설치 폴더에 `SKILL.md`, `VERSION`, `references/` 안의 파일 6개와 `agents/openai.yaml`이 있는지 확인하세요. Codex 설치 도구가 하위 폴더를 빠뜨렸다면 릴리스 ZIP 전체를 사용하세요.
+특정 [릴리스](https://github.com/LifelongLazyLearner/qu-ai-wei/releases)를 설치하려면 URL 끝에 `/tree/v0.11.0`처럼 태그를 붙이세요. 태그를 고정하면 업데이트해도 해당 버전이 유지됩니다. skills.sh 미리 보기는 늦게 갱신될 수 있습니다. 설치 폴더에 `SKILL.md`, `VERSION`, `references/` 안의 파일 6개와 `agents/openai.yaml`이 있는지 확인하세요. Codex 설치 도구가 하위 폴더를 빠뜨렸다면 릴리스 ZIP 전체를 사용하세요.
 
 ## 사용법
 
