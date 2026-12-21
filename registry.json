@@ -10,8 +10,8 @@
       "subpath": null,
       "localPrefix": "vendor/cn-patent-agent-skills",
       "vendoredAt": "2026-09-26T09:23:38Z",
-      "lastSync": "2026-11-23T07:11:39Z",
-      "lastSyncTree": "9ff602a67bd08d185ac013bafa3f5cf812edd3e2",
+      "lastSync": "2026-12-21T05:07:05Z",
+      "lastSyncTree": "d45bbe700e501cd894c86ac081ca440500c878be",
       "notes": "Own package, not a third-party fork. Shared legal sources and scripts live at the package root; do not vendor the seven skills separately. Package renamed from claude-patent-creator-cn."
     },
     {
@@ -58,8 +58,8 @@
       "branch": "main",
       "subpath": null,
       "vendoredAt": "2026-08-08T17:43:02Z",
-      "lastSync": "2026-12-14T13:42:04Z",
-      "lastSyncTree": "d682093be2d48a500ac00f3100abf606115efb08",
+      "lastSync": "2026-12-21T05:07:24Z",
+      "lastSyncTree": "34f5e972bb10823b1880193ab571323659b79075",
       "notes": ""
     },
     {
