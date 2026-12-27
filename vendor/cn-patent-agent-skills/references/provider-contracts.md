@@ -28,10 +28,6 @@ CN_PATENT_EPO_PROVIDER_COMMAND
 
 未配置 provider 时，范本选择按“分类缓存 → 候选输入”降级，并保留 EPO 未尝试的原因。
 
-## BigQuery / 检索 Provider
-
-当前 Skill 只生成结构化检索式和检索清单，不直接依赖 BigQuery SDK。调用方可把检索结果整理成候选清单后交回 Skill。
-
 ## Draw.io Provider
 
 附图阶段依赖独立 `drawio-skill` 和 Draw.io Desktop CLI。中国专利 Skill 只负责绘图合同、专利样式和最终验收。

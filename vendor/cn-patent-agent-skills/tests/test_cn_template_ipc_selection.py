@@ -402,7 +402,7 @@ def _gate_fixture(tmp_path: Path) -> tuple[Path, Path]:
     })
     _write_json(state, {
         "schema_id": "cn-patent-stage2-gate/v2", "case_id": "case",
-        "cnipa_manual_search": {"status": "not_completed", "user_authorization": {"user_quote": "明确授权继续", "granted_at": "2026-08-27"}},
+        "patent_search": {"status": "not_completed", "user_authorization": {"user_quote": "明确授权继续", "granted_at": "2026-08-27"}},
         "template_selection": {
             "status": "confirmed", "style_guides": [guide.name],
             "search_query_path": search.name, "candidate_manifest_path": candidates.name,
@@ -533,26 +533,26 @@ def test_stage_gate_retrieved_candidates_without_style_guide_are_blocked(tmp_pat
 def test_stage_gate_search_not_completed_no_quote_is_cleared_with_pending(tmp_path):
     state, output = _gate_fixture(tmp_path)
     state_payload = json.loads(state.read_text(encoding="utf-8"))
-    state_payload["cnipa_manual_search"]["status"] = "not_completed"
-    state_payload["cnipa_manual_search"].pop("user_authorization", None)
+    state_payload["patent_search"]["status"] = "not_completed"
+    state_payload["patent_search"].pop("user_authorization", None)
     _write_json(state, state_payload)
     result = _run(GATE, "--state", str(state), "--workspace", str(tmp_path), "--output", str(output))
     assert result.returncode == 0
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["decision"] == "CLEARED_WITH_PENDING"
-    assert any(p["key"] == "search.cnipa_manual_search_pending_authorization" for p in report["pending_decisions"])
+    assert any(p["key"] == "search.patent_search_pending_authorization" for p in report["pending_decisions"])
 
 def test_stage_gate_search_not_completed_with_quote_is_cleared_no_pending(tmp_path):
     state, output = _gate_fixture(tmp_path)
     state_payload = json.loads(state.read_text(encoding="utf-8"))
-    state_payload["cnipa_manual_search"]["status"] = "not_completed"
-    state_payload["cnipa_manual_search"]["user_authorization"] = {"user_quote": "同意", "granted_at": "2026-09-22"}
+    state_payload["patent_search"]["status"] = "not_completed"
+    state_payload["patent_search"]["user_authorization"] = {"user_quote": "同意", "granted_at": "2026-09-22"}
     _write_json(state, state_payload)
     result = _run(GATE, "--state", str(state), "--workspace", str(tmp_path), "--output", str(output))
     assert result.returncode == 0
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["decision"] == "CLEARED"
-    assert not any(p["key"] == "search.cnipa_manual_search_pending_authorization" for p in report.get("pending_decisions", []))
+    assert not any(p["key"] == "search.patent_search_pending_authorization" for p in report.get("pending_decisions", []))
 
 
 def test_stage_gate_pending_when_selected_template_lacks_entity_evidence(tmp_path):

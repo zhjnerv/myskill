@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""从结构化技术特征生成度衍命令检索方案（首选）、CNIPA 人工检索清单和 BigQuery 查询。
+"""从结构化技术特征生成度衍命令检索方案（首选，uyanip.com）和 Google Patents 网页检索方案（免费补充验证，patents.google.com，不走 BigQuery）。
 
-该脚本不调用翻译服务，也不声称完成 CNIPA 官方库检索。英文关键词来自：
+该脚本不调用翻译服务，也不代为执行检索。英文关键词来自：
 1. 输入中显式提供的 ``keywords_en``；
 2. 本文件维护的确定性中英术语表。
 无法映射的中文词会写入 ``untranslated_cn_terms``，要求人工补充而不是静默丢弃。
@@ -18,11 +18,13 @@ from urllib.parse import quote
 from typing import Any
 
 SCHEMA_ID = "cn-patent-template-search/v1"
-PUBLICATIONS_TABLE = "patents-public-data.patents.publications"
 UYANIP_COMMAND_URL = "https://www.uyanip.com/search/command"
 UYANIP_RESULT_TEMPLATE = "https://www.uyanip.com/result?fromMode=5&exp=%s&country=%s"
 UYANIP_DETAIL_TEMPLATE = "https://www.uyanip.com/detail?aid=%s"
 UYANIP_DEFAULT_COUNTRY = "AND GJ:(CN)"
+GOOGLE_PATENTS_URL = "https://patents.google.com/"
+GOOGLE_PATENTS_SEARCH_TEMPLATE = "https://patents.google.com/?q=%s&country=CN"
+GOOGLE_PATENTS_PATENT_TEMPLATE = "https://patents.google.com/patent/%s/zh"
 UYANIP_FIELD_CODES = {
     "所有字段": "KEYWORD",
     "专利名称": "ZLMC",
@@ -223,101 +225,6 @@ def assess_target_ipc(features: dict[str, Any], classifications: dict[str, list[
     }
 
 
-def _bigquery_string(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
-    return f"'{escaped}'"
-
-
-def generate_bigquery_query(keywords: list[str], cpc_codes: list[str], limit: int = 100) -> str:
-    """生成与项目现有 Google Patents Public Datasets schema 一致的查询。"""
-
-    if not keywords and not cpc_codes:
-        raise InputContractError("至少需要一个检索关键词或 CPC 分类号，禁止生成全表 1=1 查询")
-    keyword_array = ", ".join(_bigquery_string(value) for value in keywords[:20])
-    cpc_array = ", ".join(_bigquery_string(value) for value in cpc_codes[:20])
-    return f"""DECLARE search_terms ARRAY<STRING> DEFAULT [{keyword_array}];
-DECLARE cpc_prefixes ARRAY<STRING> DEFAULT [{cpc_array}];
-
-SELECT
-  publication_number,
-  title_localized[SAFE_OFFSET(0)].text AS title,
-  abstract_localized[SAFE_OFFSET(0)].text AS abstract,
-  CAST(filing_date AS STRING) AS filing_date,
-  CAST(grant_date AS STRING) AS grant_date,
-  CAST(publication_date AS STRING) AS publication_date,
-  application_number,
-  family_id,
-  country_code,
-  cpc
-FROM `{PUBLICATIONS_TABLE}`
-WHERE country_code = 'CN'
-  AND (
-    ARRAY_LENGTH(search_terms) = 0
-    OR EXISTS (
-      SELECT 1
-      FROM UNNEST(search_terms) AS term
-      WHERE EXISTS (
-        SELECT 1
-        FROM UNNEST(title_localized) AS localized_title
-        WHERE STRPOS(LOWER(localized_title.text), LOWER(term)) > 0
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM UNNEST(abstract_localized) AS localized_abstract
-        WHERE STRPOS(LOWER(localized_abstract.text), LOWER(term)) > 0
-      )
-    )
-  )
-  AND (
-    ARRAY_LENGTH(cpc_prefixes) = 0
-    OR EXISTS (
-      SELECT 1
-      FROM UNNEST(cpc) AS cpc_entry
-      JOIN UNNEST(cpc_prefixes) AS prefix
-        ON STARTS_WITH(cpc_entry.code, prefix)
-    )
-  )
-ORDER BY publication_date DESC, publication_number DESC
-LIMIT {limit};"""
-
-
-def generate_cnipa_guide(
-    keywords_cn: list[str],
-    keywords_en: list[str],
-    cpc_codes: list[str],
-    ipc_codes: list[str],
-    untranslated: list[str],
-) -> str:
-    """生成可留档的 CNIPA 人工检索步骤和能力边界。"""
-
-    lines = [
-        "CNIPA 专利检索及分析系统人工检索清单",
-        "=" * 48,
-        "1. 在发明名称、摘要、权利要求中分别执行关键词组合检索。",
-        f"   中文关键词：{'；'.join(keywords_cn) if keywords_cn else '未提供'}",
-        f"   英文关键词：{'；'.join(keywords_en) if keywords_en else '未提供'}",
-        f"2. 叠加 IPC/CPC 前缀：{'；'.join(ipc_codes + cpc_codes) if ipc_codes or cpc_codes else '待人工确认'}",
-        "3. 分别记录宽检索、技术特征组合检索、申请人/代理机构筛选的检索式和命中数。",
-        "4. 从结果中同时选择对抗性文献和 1—3 篇优质撰写范本。",
-        "5. 留档检索日期、数据库、检索式、命中数量、选中文献及筛选理由。",
-    ]
-    if untranslated:
-        lines.extend(
-            [
-                "",
-                "必须人工补充英文对应词（系统未确定映射）：",
-                *[f"- {term}" for term in untranslated],
-            ]
-        )
-    lines.extend(
-        [
-            "",
-            "能力边界：本文件只生成检索建议，不证明已完成 CNIPA 官方库检索，也不支持“未发现即不存在现有技术”的结论。",
-        ]
-    )
-    return "\n".join(lines)
-
-
 def _uyanip_term_expr(values: list[str], field: str) -> str:
     return "%s:(%s)" % (field, " OR ".join(values))
 
@@ -401,29 +308,96 @@ def generate_uyanip_plan(
     }
 
 
-def build_search_manifest(features: dict[str, Any], *, limit: int = 100) -> dict[str, Any]:
+def generate_google_patents_plan(
+    keywords_cn: list[str],
+    keywords_en: list[str],
+    determined_ipc: list[str],
+    suggested_codes: list[str],
+    untranslated: list[str],
+) -> dict[str, Any]:
+    """生成 Google Patents 免费网页检索方案（不走 BigQuery）。"""
+
+    cn_terms = [t for t in keywords_cn if t][:6]
+    en_terms = [t for t in keywords_en if t][:6]
+    determined = [c for c in determined_ipc if c][:3]
+    suggested = [c for c in suggested_codes if c and c not in determined][:3]
+
+    def _fmt(terms: list[str]) -> str:
+        return " ".join(f'"{t}"' if " " in t else t for t in terms)
+
+    queries: list[dict[str, str]] = []
+    if cn_terms:
+        q = _fmt(cn_terms)
+        queries.append({
+            "name": "keyword_cn",
+            "query": q,
+            "purpose": "keyword_discovery",
+            "result_url": GOOGLE_PATENTS_SEARCH_TEMPLATE % quote(q, safe=""),
+        })
+    if en_terms:
+        q = _fmt(en_terms)
+        queries.append({
+            "name": "keyword_en",
+            "query": q,
+            "purpose": "keyword_discovery_en",
+            "result_url": GOOGLE_PATENTS_SEARCH_TEMPLATE % quote(q, safe=""),
+        })
+    base = _fmt(cn_terms[:3] or en_terms[:3])
+    for code in determined:
+        q = f"{code} {base}".strip()
+        slug = re.sub(r"[^0-9A-Za-z]+", "", code) or "code"
+        queries.append({
+            "name": "ipc_scoped_" + slug,
+            "query": q,
+            "purpose": "determined_ipc",
+            "result_url": GOOGLE_PATENTS_SEARCH_TEMPLATE % quote(q, safe=""),
+        })
+    for code in suggested:
+        q = f"{code} {base}".strip()
+        slug = re.sub(r"[^0-9A-Za-z]+", "", code) or "code"
+        queries.append({
+            "name": "ipc_broad_" + slug,
+            "query": q,
+            "purpose": "broad_expansion",
+            "result_url": GOOGLE_PATENTS_SEARCH_TEMPLATE % quote(q, safe=""),
+        })
+    return {
+        "priority": 2,
+        "channel": "google_patents_web",
+        "channel_name": "Google Patents 网页检索（免费补充验证）",
+        "search_url": GOOGLE_PATENTS_URL,
+        "result_url_template": GOOGLE_PATENTS_SEARCH_TEMPLATE,
+        "patent_url_template": GOOGLE_PATENTS_PATENT_TEMPLATE,
+        "country_default": "CN",
+        "queries": queries,
+        "untranslated_cn_terms": untranslated,
+        "billing_note": "免费网页检索，不调用 BigQuery，不产生数据扫描费用。",
+        "not_executed_notice": "本方案只生成网页检索式与 URL，不证明已完成 Google Patents 检索；命中数、日期与筛选理由须留档。",
+    }
+
+
+def build_search_manifest(features: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(features, dict):
         raise InputContractError("技术特征输入必须是 JSON 对象")
     keywords = extract_keywords(features)
     classifications = map_to_cpc_ipc(features)
     target_ipc = assess_target_ipc(features, classifications)
     all_search_terms = _unique(keywords["keywords_cn"] + keywords["keywords_en"])
-    bigquery_query = generate_bigquery_query(
-        all_search_terms,
-        classifications["cpc_codes"],
-        limit=limit,
-    )
+    if not all_search_terms and not classifications["cpc_codes"] and not classifications["ipc_codes"]:
+        raise InputContractError("至少需要一个检索关键词或分类号，禁止生成空检索方案")
+    determined_ipc = [c for c in (target_ipc.get("ipc_codes") or []) if c]
+    suggested_ipc = [c for c in (target_ipc.get("suggested_ipc_codes") or []) if c]
     uyanip_plan = generate_uyanip_plan(
         keywords["keywords_cn"],
-        [c for c in (target_ipc.get("ipc_codes") or []) if c],
-        [c for c in (target_ipc.get("suggested_ipc_codes") or []) if c],
+        determined_ipc,
+        suggested_ipc,
         keywords["untranslated_cn_terms"],
     )
-    guide = generate_cnipa_guide(
+    google_patents_plan = generate_google_patents_plan(
         keywords["keywords_cn"],
         keywords["keywords_en"],
-        classifications["cpc_codes"],
-        classifications["ipc_codes"],
+        determined_ipc,
+        suggested_ipc,
         keywords["untranslated_cn_terms"],
     )
     return {
@@ -433,13 +407,11 @@ def build_search_manifest(features: dict[str, Any], *, limit: int = 100) -> dict
         "classifications": classifications,
         "target_ipc": target_ipc,
         "uyanip_plan": uyanip_plan,
-        "cnipa_guide": guide,
-        "bigquery_table": PUBLICATIONS_TABLE,
-        "bigquery_query": bigquery_query,
+        "google_patents_plan": google_patents_plan,
         "manual_actions_required": [
-            "先用度衍命令检索（uyanip_plan，首选渠道）执行并留档命中数与筛选理由",
+            "优先用度衍命令检索（uyanip_plan，首选渠道）执行并留档命中数、日期与筛选理由",
+            "按需通过 Google Patents 网页检索（google_patents_plan，免费网页端，不走 BigQuery）做补充验证并留档",
             "补充 untranslated_cn_terms 的英文同义词",
-            "在 CNIPA 官方系统执行并留档检索",
             (
                 "目标 IPC 已显式判定；在范本选择报告中核对候选 IPC 相似度"
                 if target_ipc["status"] == "determined"
@@ -455,23 +427,19 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--features", required=True, help="技术特征 JSON 文件")
     parser.add_argument("--output", required=True, help="检索清单 JSON 输出路径")
     parser.add_argument("--glossary", type=Path, help="可选：自定义多领域检索词表 JSON")
-    parser.add_argument("--limit", type=int, default=100, help="BigQuery 最大返回条数（1—1000）")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     global TERM_GLOSSARY, FIELD_CLASSIFICATIONS
     args = _build_parser().parse_args(argv)
-    if not 1 <= args.limit <= 1000:
-        print("错误：--limit 必须在 1—1000 之间", file=sys.stderr)
-        return 2
 
     input_path = Path(args.features)
     try:
         if args.glossary is not None:
             TERM_GLOSSARY, FIELD_CLASSIFICATIONS = load_glossary(args.glossary)
         features = json.loads(input_path.read_text(encoding="utf-8"))
-        manifest = build_search_manifest(features, limit=args.limit)
+        manifest = build_search_manifest(features)
     except FileNotFoundError:
         print(f"错误：技术特征文件不存在：{input_path}", file=sys.stderr)
         return 2
@@ -493,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"[OK] 检索清单已生成：{output_path}")
     print(
-        "[INFO] CNIPA 官方库检索仍需人工执行；未映射中文词："
+        "[INFO] 度衍命令检索（uyanip.com）仍须执行并留档；未映射中文词："
         f"{len(manifest['keywords']['untranslated_cn_terms'])} 项"
     )
     return 0

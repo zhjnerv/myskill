@@ -37,7 +37,7 @@ allowed-tools: Bash, Read, Write
 4. 没有被当前任务消费的资料不进入上下文。
 5. 中国法结论只能来自本项目法源和对应 CN Skill，不借用 MPEP、USPTO、EPO 或 PCT 实体规则。
 6. 法源先读取 `references/cn-legal-sources/source-index.json`，只加载当前主题列出的分章；不得默认加载审查指南全文。
-7. 材料没有写明公开或优先权时，按尚未公开、不主张优先权继续，不提问、不生成待决。CNIPA 人工检索未完成只保留一条流程待决，不得在各权利要求待决里重复。
+7. 材料没有写明公开或优先权时，按尚未公开、不主张优先权继续，不提问、不生成待决。专利检索未完成只保留一条流程待决，不得在各权利要求待决里重复。
 
 ## 执行计划
 
@@ -80,6 +80,6 @@ allowed-tools: Bash, Read, Write
 ## 依赖边界
 
 - 不启动 MCP Server，不构建 RAG、FAISS、BM25 或 Embedding 索引。
-- EPO/BigQuery 只作为可选数据 provider；缺失时使用有来源的结构化输入或明确停止。
+- EPO OPS 只作为可选 IPC 数据 provider；缺失时使用有来源的结构化输入或明确停止。
 - 附图阶段按需使用 `drawio-skill` 和 Draw.io Desktop CLI。
 - DOCX 阶段按需使用 Office 依赖。

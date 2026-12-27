@@ -88,7 +88,7 @@ def test_inconclusive_attack_without_return_passes(tmp_path):
         "attack_id": "A002",
         "checklist_item": "新颖性",
         "result": "证据不足",
-        "evidence": "没有 CNIPA 逐项比对",
+        "evidence": "没有对比文件逐项比对",
     })
     result, validation = run(tmp_path, payload)
     assert result.returncode == 0, result.stdout + result.stderr

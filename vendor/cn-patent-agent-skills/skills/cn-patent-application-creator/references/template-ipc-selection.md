@@ -5,10 +5,9 @@
 ## 零、检索渠道优先级
 
 1. **度衍命令检索（uyanip.com，首选）**：由 `generate_search_query.py` 的 `uyanip_plan` 直接给出检索式与结果页直开 URL；入口 `https://www.uyanip.com/search/command`。默认范围为中国（`country_filter = AND GJ:(CN)`）。
-2. **CNIPA 专利检索及分析系统（人工）**：作为官方库留档渠道。
-3. **Google Patents Public Datasets / BigQuery**：作为补充验证渠道。
+2. **Google Patents 网页检索（patents.google.com，免费补充验证）**：由 `generate_search_query.py` 的 `google_patents_plan` 给出网页检索式与直开 URL，不走 BigQuery 计费查询，用于补充发现全球/中国专利及核对公开文本。
 
-候选发现与全文/附图/PDF 取证优先在度衍完成；逐篇候选 IPC 仍按第三节的 EPO OPS 优先顺序获取，两条证据链互不替代。
+候选发现与全文/附图/PDF 取证优先在度衍完成，可由 Google Patents 网页端补充核对；逐篇候选 IPC 仍按第三节的 EPO OPS 优先顺序获取，两条证据链互不替代。
 
 `uyanip_plan.expressions` 的用途分级必须遵守：`determined_ipc` 为人工确定分类的主检索式；`broad_expansion` 仅用于扩大检索面，不得据宽分类判定范本相似度。
 
@@ -50,7 +49,7 @@
 {
   "schema_id": "cn-patent-template-candidates/v1",
   "searched_at": "2026-08-27",
-  "database": "Google Patents",
+  "database": "uyanip",
   "candidates": [
     {
       "publication_number": "CN104978263B",
@@ -67,14 +66,14 @@
 
 `technical_relevance_score` 由起草者基于技术问题、核心机制、系统边界和文书完整度评定，不得只把搜索排名换算为相关性。
 
-`applicant`（申请人）与 `agency`（专利代理机构）是**必填著录项**，取自度衍详情页或 CNIPA 检索结果的著录字段（旧清单使用的 `assignee`、`patent_agency` 仍可被识别）。二者直接进入综合评分，缺失按 0 分计并在阶段门触发待决项。
+`applicant`（申请人）与 `agency`（专利代理机构）是**必填著录项**，取自度衍详情页的著录字段（旧清单使用的 `assignee`、`patent_agency` 仍可被识别）。二者直接进入综合评分，缺失按 0 分计并在阶段门触发待决项。
 
 ## 三、候选 IPC 来源顺序
 
 `rank_template_candidates.py` 对每个候选按以下顺序取 IPC：
 
 1. **EPO OPS**：通过 `--epo-provider-command` 或 `CN_PATENT_EPO_PROVIDER_COMMAND` 调用独立 provider；provider 接收公开号参数并输出 `{"ipc_codes": [...]}`，新项目不得反向 import 其他仓库；
-2. **分类缓存**：例如先前 EPO/BigQuery 查询结果，必须登记 `source`；
+2. **分类缓存**：例如先前 EPO OPS、度衍或 Google Patents 查询结果，必须登记 `source`；
 3. **候选输入**：候选 JSON 已携带 `ipc_codes` 和 `classification_source`；
 4. 仍无 IPC：标记 `unresolved`，不得入选。
 

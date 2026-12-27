@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """阶段门：阶段 2 到阶段 3 之间的机器状态位。
 
-问题背景：上一轮起草中，CNIPA 人工检索状态写在散文里（"本轮尚未完成"），
+问题背景：上一轮起草中，专利检索状态写在散文里（"本轮尚未完成"），
 范本确认也只是散文描述。文档说"不得静默继续"，但"写了未完成再继续"字面
 合规，于是权利要求和说明书在检索未完成、范本未确认的情况下就产出了，事后
 才补范本学习并返工三轮。
 
 约束写成文档口号就等于没有约束。本脚本把三件事变成机器可判定的状态位：
 
-  1. CNIPA 人工检索是否完成，未完成时是否有用户的显式授权继续；
+  1. 专利检索（度衍）是否完成，未完成时是否有用户的显式授权继续；
   2. 范本是否已由用户确认，或用户是否显式选择不使用范本；
   3. style-brief.json 是否存在、是否绑定到已确认的范本风格指南。
 
@@ -103,13 +103,15 @@ class Gate:
 
 
 def check_search(state: dict[str, Any], gate: Gate) -> None:
-    search = state.get("cnipa_manual_search")
+    search = state.get("patent_search")
+    if search is None and state.get("schema_id") == SCHEMA_ID:
+        search = state.get("cnipa_manual_search")
     if not isinstance(search, dict):
-        raise GateError("必须提供 cnipa_manual_search 对象")
+        raise GateError("必须提供 patent_search 对象")
     status = search.get("status")
     if status not in SEARCH_STATES:
         raise GateError(
-            "cnipa_manual_search.status 必须是以下值之一：" + "、".join(sorted(SEARCH_STATES))
+            "patent_search.status 必须是以下值之一：" + "、".join(sorted(SEARCH_STATES))
         )
 
     if status == "completed":
@@ -117,7 +119,7 @@ def check_search(state: dict[str, Any], gate: Gate) -> None:
         if not isinstance(records, list) or not records:
             gate.block(
                 "GATE-SEARCH-001",
-                "CNIPA 人工检索声明为 completed，却没有任何检索记录",
+                "专利检索声明为 completed，却没有任何检索记录",
                 "逐条登记检索日期、检索式、命中数和筛选理由；无记录的完成声明不可核对",
             )
         else:
@@ -136,32 +138,32 @@ def check_search(state: dict[str, Any], gate: Gate) -> None:
                             f"第 {index} 条检索记录缺少 {field}",
                             "补齐检索日期、检索式与命中数",
                         )
-        gate.note("GATE-SEARCH-001", "CNIPA 官方库人工检索已登记完成")
+        gate.note("GATE-SEARCH-001", "专利检索（度衍）已登记完成")
         return
 
     # 未完成或部分完成时，必须有用户显式授权才允许进入起草。
     quote = require_authorization(
         search.get("user_authorization"),
-        f"CNIPA 人工检索状态为 {status} 时",
+        f"专利检索状态为 {status} 时",
     )
     if quote:
         gate.note(
             "GATE-SEARCH-003",
-            f"CNIPA 人工检索为 {status}，凭用户授权继续：“{quote}”。"
-            "文件包必须写明未完成官方库穷举检索，新颖性与创造性维度保持 INCONCLUSIVE。",
+            f"专利检索为 {status}，凭用户授权继续：“{quote}”。"
+            "文件包必须写明检索尚未完成，新颖性与创造性维度保持 INCONCLUSIVE。",
         )
     else:
         gate.pending({
-            "key": "search.cnipa_manual_search_pending_authorization",
+            "key": "search.patent_search_pending_authorization",
             "source": {"tool_id": "check_stage_gate", "rule_id": "GATE-SEARCH-003"},
-            "target": {"kind": "process", "locator": "cnipa_manual_search"},
-            "question": f"CNIPA 人工检索状态为 {status}，是否授权继续？",
-            "adopted_default": "按官方库穷举未完成继续；新颖性/创造性维度保持 INCONCLUSIVE",
+            "target": {"kind": "process", "locator": "patent_search"},
+            "question": f"专利检索状态为 {status}，是否授权继续？",
+            "adopted_default": "按专利检索尚未完成继续；新颖性/创造性维度保持 INCONCLUSIVE",
             "options": ["授权继续", "补充检索记录"],
             "impact": ["grant_risk"],
             "decider": "attorney"
         })
-        gate.note("GATE-SEARCH-003", f"CNIPA 人工检索未提供用户授权，产生待决项，按官方库穷举未完成继续。")
+        gate.note("GATE-SEARCH-003", "专利检索未提供用户授权，产生待决项，按检索尚未完成继续。")
 
 
 def check_template(state: dict[str, Any], gate: Gate, workspace: Path) -> list[Path]:
