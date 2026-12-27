@@ -72,3 +72,26 @@
 - 当前进度：检查完成；仅更新本计划，未运行功能测试。
 - 下一步动作：无待执行步骤，保留本记录供接力。
 
+## 简单状态检查 2026-12-11
+
+- 目标与范围：查看当前仓库用途、分支与改动规模、进行中任务和主要待办；只做定位级巡检，不运行全量测试，不同步、部署、提交或清理。
+- 重要约束：沿用本计划，不覆盖其他任务计划；历史测试结果只作参考，不冒充本轮验证。
+- [x] 核对仓库定位与结构。结果：[README.md](../../README.md) 表明本仓库用于管理自研及引入的 Claude Code / Codex Skill；外部 Skill 以个人 fork 为同步基线，登记元数据集中在 [registry.json](../../registry.json)，标准 Skill 位于 `skills/`，独立技能包位于 `vendor/`。
+- [x] 核对 Git 状态与远端。结果：当前分支 `main`，HEAD 为 `41fd6f8`；`git status --short --branch` 显示工作区干净且与 `origin/main` 一致；`git ls-remote origin refs/heads/main` 返回同一提交 `41fd6f812c0bb7f5e9edc8c926a25216ba22ae8f`。
+- [x] 核对登记项与近期活动。结果：[registry.json](../../registry.json) 登记 9 个 Skill，其中 8 个为 vendored、1 个为 own；最近提交集中在 2026-12-01 的上游 Skill 同步与 `qu-ai-wei` 本地定制合并，以及 2026-12-06 的同步审查和计划收尾。
+- [x] 核对 worktree 与未完成事项。结果：除主工作树外，仍有 4 条路径已失效的 prunable worktree 登记；[md2word 标题样式计划](../../TASK_PLAN_md2word-heading-styles.md) 仍停在 S1 未开始；[双向同步计划](../../TASK_PLAN_双向同步启用.md) 只剩“制造真实差异验证开 PR 路径”未完成；[上游同步计划](../../TASK_PLAN_上游技能同步.md) 已全部完成并推送，其中“本地 5 个提交未推送”是旧阶段描述。
+- 当前进度：状态巡检完成。本轮只更新本计划，未运行功能测试；业务代码与 Git 提交状态未改变。
+- 下一步动作：由用户选择要继续的方向——清理 4 条失效 worktree 登记、实施 md2word 标题样式、验证真实差异 PR 路径，或另行做全量健康检查。
+
+## 清理失效 Worktree 登记 2026-12-11
+
+- 目标与范围：清除 `/tmp` 下 4 条路径已失效的 worktree 登记，使 `git worktree list` 只保留实际存在的主工作树。
+- 重要约束：不删除关联的 4 个本地分支；这些分支均未并入 `main`，保留供用户后续审阅或合并。
+- 步骤与验证：
+  - [x] 核对 worktree 路径、登记状态和关联分支。结果：4 个 `/tmp/myskill-ip-practice-*` 路径均不存在，Git 将其标记为 prunable；关联分支均未并入 `main`。
+  - [x] 执行 `git worktree prune --verbose`，仅清理失效登记。结果：Git 移除了 4 条 `Removing worktrees/myskill-ip-practice-*` 记录。
+  - [x] 复查 `git worktree list --porcelain`，确认只剩主工作树 `/data/repos/GitHub/myskill`。
+  - [x] 复查关联分支仍存在，并执行 `git diff --check`。结果：4 个关联分支均保留，`git diff --check` 无输出。
+- 当前进度：清理完成。worktree 登记只剩主工作树；本轮唯一工作区改动为本计划记录。
+- 下一步动作：无清理待办。4 个未合并分支由用户另行决定保留、审阅或删除。
+
