@@ -1,6 +1,6 @@
 # 度衍（uyanip.com）命令检索 SOP
 
-> **在本仓库中的定位**：本 SOP 是 `cn-patent-application-creator` 检索阶段的首选渠道说明。
+> **在本仓库中的定位**：本 SOP 是 `cn-patent-application-creator` 专利检索阶段的首选渠道说明。
 > `generate_search_query.py` 输出的 `search-query.json` 中 `uyanip_plan`（`priority=1`）字段即按本文件构造；
 > 候选范本的逐篇 IPC 核验仍走 EPO OPS → 分类缓存 → 候选输入的原定顺序（见 `references/template-ipc-selection.md`）。
 

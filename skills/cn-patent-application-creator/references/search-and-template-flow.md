@@ -23,17 +23,16 @@ python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-application-creato
   --output "<search-query.json>"
 ```
 
-`search-query.json` 固定输出 `cn-patent-template-search/v1`，包含 `uyanip_plan`（度衍首选检索方案）、中文关键词、可确定映射的英文关键词、`untranslated_cn_terms`、IPC/CPC 建议、`target_ipc` 判定状态、可在 Google Patents Public Datasets `publications` 表执行的 BigQuery SQL，以及 CNIPA 人工检索清单。`target_ipc.status` 只有在 `technical-features.json` 显式提供 `ipc_codes` 时才为 `determined`；仅由关键词映射得到时为 `suggested`，不得进入范本排序。出现以下任一情况必须停止并修正输入：
+`search-query.json` 固定输出 `cn-patent-template-search/v1`，包含 `uyanip_plan`（度衍首选检索方案）、`google_patents_plan`（Google Patents 免费网页补充检索方案）、中文关键词、可确定映射的英文关键词、`untranslated_cn_terms`、IPC/CPC 建议以及 `target_ipc` 判定状态。`target_ipc.status` 只有在 `technical-features.json` 显式提供 `ipc_codes` 时才为 `determined`；仅由关键词映射得到时为 `suggested`，不得进入范本排序。出现以下任一情况必须停止并修正输入：
 
 - 输入不是 UTF-8 JSON 或字段类型错误；
-- 没有任何关键词或分类号，脚本拒绝生成全表查询；
+- 没有任何关键词或分类号，脚本拒绝生成空检索方案；
 - `target_ipc.status` 不是 `determined`，却开始搜索或选择范本；
-- `untranslated_cn_terms` 未人工补齐，却准备把英文检索称为已完成；
-- BigQuery 结果被误当成 CNIPA 官方库检索结果。
+- `untranslated_cn_terms` 未人工补齐，却准备把英文检索称为已完成。
 
-**检索渠道优先级：① 度衍命令检索（uyanip.com，首选）→ ② CNIPA 专利检索及分析系统人工检索 → ③ Google Patents Public Datasets BigQuery（补充验证）。**
+**检索渠道优先级：① 度衍命令检索（uyanip.com，首选）→ ② Google Patents 网页检索（patents.google.com，免费补充验证，不走 BigQuery）。**
 
-`search-query.json` 的 `uyanip_plan` 已给出首选渠道的现成检索式与结果页 URL（`priority=1`）：
+`search-query.json` 的 `uyanip_plan` 已给出度衍命令检索的现成检索式与结果页 URL（`priority=1`）：
 
 - 入口：`https://www.uyanip.com/search/command`
 - 结果页直开模板：`https://www.uyanip.com/result?fromMode=5&exp=<URL编码检索式>&country=<URL编码范围>`
@@ -44,10 +43,10 @@ python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-application-creato
 - 所有 `window.open` 类操作要求标签页处于前台，否则改用结果页 URL 直开
 - 完整字段表、实测数据与自动化要点见 [uyanip-command-search-sop.md](uyanip-command-search-sop.md)
 
-随后在 CNIPA 专利检索及分析系统人工执行并留档检索日期、检索式、命中数和筛选理由。结果同时完成两件事：
+随后在度衍（uyanip.com）执行主检索，并按需通过 Google Patents 网页端补充验证，留档检索日期、数据库、检索式、命中数和筛选理由。结果同时完成两件事：
 
 1. 找对抗性文献，用于阶段 2-C 的逐要素攻击；
-2. 形成 1—10 篇 `cn-patent-template-candidates/v1` 范本候选，逐篇给出 `technical_relevance_score`（0—1）及理由，并逐篇著录 **`applicant`（申请人）与 `agency`（专利代理机构）**。著录项取自度衍详情页或 CNIPA 检索结果的申请人、代理机构字段，不得凭印象填写。
+2. 形成 1—10 篇 `cn-patent-template-candidates/v1` 范本候选，逐篇给出 `technical_relevance_score`（0—1）及理由，并逐篇著录 **`applicant`（申请人）与 `agency`（专利代理机构）**。著录项优先取自度衍详情页（Google Patents 可辅助核对公开文本与申请人，但代理机构字段以度衍详情页为准，不得凭印象填写）。
 
 候选优先同领域、已授权、权利要求不少于 10 项、说明书和附图完整；但**技术与 IPC 通常多篇同时达标，真正决定范本的是撰写主体**——申请人/代理机构默认合计占一半权重，未著录主体信息的候选按 0 分计并在阶段门触发待决项。
 
@@ -73,7 +72,7 @@ IPC 相似度按“完全相同 → 同主组 → 同小类 → 同大类 → �
 
 四项权重可按案件整体调整（`--technical-weight`、`--ipc-weight`、`--applicant-weight`、`--agency-weight`），但必须**同时给出且之和为 1**，`technical_relevance` 与 `ipc_similarity` 都必须保持正权重，不能退化为只看标题、摘要或主体名单。人工偏离加权最高候选时，必须通过 `--selected` 和 `--selection-reason` 留下理由。
 
-仓库没有 CNIPA 官方检索接口。人工检索未完成时必须写“未完成”，不得静默继续或声称检索穷尽。
+本脚本只生成检索式与 URL，不代为执行检索。专利检索未完成时必须写“未完成”，不得静默继续或声称检索穷尽。
 
 **范本由用户确认，不由本技能替用户选定。** `template-selection.json` 只是带 IPC 证据的机器推荐；哪几篇作为选定范本，仍须用户明确指定。用户未指定前，阶段门把 `template_selection.status=pending` 写入待决清单。已经检索到并生成风格指南的范本，确认前继续作为风格参照，不得退回默认风格，也不得停下来等确认。用户明确拒绝，或尚未检索到范本时，才按默认起草策略继续。已经有候选却没有风格指南、文件缺失、哈希不一致或 schema 错误才阻断。技术内容不得从范本抄入。新案件必须使用 `cn-patent-stage2-gate/v2`，登记 `search_query_path`、`candidate_manifest_path` 和 `selection_report_path`；阶段门会核对输入哈希、EPO 优先尝试、候选 IPC、四项权重与四项加权得分、主体著录与候选清单一一致性，以及已确认风格指南是否指向同一公开号。
 

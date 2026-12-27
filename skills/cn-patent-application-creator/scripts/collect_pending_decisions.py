@@ -141,22 +141,22 @@ def sanitize_feature_codes(decisions: list[dict[str, Any]], feature_names: dict[
 
 
 
-CNIPA_PENDING_KEY = "search.cnipa_manual_search_pending_authorization"
-CNIPA_LOCATOR = "cnipa_manual_search"
-_CNIPA_GAP = ("CNIPA", "官方库")
-_SEARCH_GAP = ("检索", "未检索", "没有检索", "还没有检索")
+SEARCH_PENDING_KEY = "search.patent_search_pending_authorization"
+SEARCH_LOCATOR = "patent_search"
+_SEARCH_SUBJECT = ("专利检索", "度衍")
+_SEARCH_GAP = ("检索", "未检索", "没有检索", "还没有检索", "未完成")
 _GAP_CLAUSE = re.compile(
     r"(?:^|[，,；;])\s*(?:但|并且|所以)?"
-    r"(?:本案)?(?:还没有完成|尚未完成|未完成)?\s*(?:CNIPA|官方库)[^。；]*"
+    r"(?:本案)?(?:还没有完成|尚未完成|未完成)?\s*(?:专利检索|度衍检索)[^。；]*"
     r"|(?:^|[，,；;])\s*新颖性和创造性(?:都|仍)?不能(?:下结论|写成已经成立)"
     r"|(?:^|[，,；;])\s*新颖性和创造性仍不下结论"
     r"|(?:^|[，,；;])\s*新颖性/创造性维度保持\s*INCONCLUSIVE"
-    r"|(?:^|[，,；;])\s*按官方库穷举未完成继续"
+    r"|(?:^|[，,；;])\s*按专利检索尚未完成继续"
 )
 
 
 def _mentions_search_gap(value: str) -> bool:
-    return any(token in value for token in _CNIPA_GAP) and any(token in value for token in _SEARCH_GAP)
+    return any(token in value for token in _SEARCH_SUBJECT) and any(token in value for token in _SEARCH_GAP)
 
 
 def _user_stated_publication_or_priority(question: str) -> bool:
@@ -205,17 +205,17 @@ def _strip_repeated_search_gap(value: str) -> str:
     return cleaned
 
 
-def _is_dedicated_cnipa(decision: dict[str, Any]) -> bool:
+def _is_dedicated_search(decision: dict[str, Any]) -> bool:
     target = decision.get("target") if isinstance(decision.get("target"), dict) else {}
-    if decision.get("key") == CNIPA_PENDING_KEY or target.get("locator") == CNIPA_LOCATOR:
+    if decision.get("key") == SEARCH_PENDING_KEY or target.get("locator") == SEARCH_LOCATOR:
         return True
     return target.get("kind") == "process" and _mentions_search_gap(str(decision.get("question") or ""))
 
 
 def suppress_routine_prompts(decisions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """公开/优先权不主动问；CNIPA 人工检索未完成只保留一条。"""
+    """公开/优先权不主动问；专利检索未完成只保留一条。"""
     kept = [item for item in decisions if not _is_unsolicited_publication_priority(item)]
-    keeper_index = next((index for index, item in enumerate(kept) if _is_dedicated_cnipa(item)), None)
+    keeper_index = next((index for index, item in enumerate(kept) if _is_dedicated_search(item)), None)
     if keeper_index is None:
         keeper_index = next(
             (

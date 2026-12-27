@@ -1,6 +1,6 @@
 # 2-B：提取范本风格并生成起草简报
 
-范本全文优先通过现有 BigQuery 专利全文工具获取；无法获取时由用户提供权利要求书、说明书和可选摘要的 UTF-8 文本。每篇范本分别运行分析器：
+范本全文优先从度衍详情页（`https://www.uyanip.com/detail?aid=<申请号>`）或 Google Patents 公开页面（`https://patents.google.com/patent/<公开号>/zh`）直接读取权利要求与说明书正文；无法获取时由用户提供权利要求书、说明书和可选摘要的 UTF-8 文本。每篇范本分别运行分析器：
 
 ```bash
 python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-application-creator/scripts/analyze_template_style.py" \

@@ -45,18 +45,17 @@ def test_search_generator_produces_project_schema_query_and_gap_disclosure(tmp_p
     assert result.returncode == 0, result.stderr
     manifest = json.loads(output.read_text(encoding="utf-8"))
     assert manifest["schema_id"] == "cn-patent-template-search/v1"
-    assert manifest["bigquery_table"] == "patents-public-data.patents.publications"
-    assert "patents_2024" not in manifest["bigquery_query"]
-    assert "title_localized" in manifest["bigquery_query"]
-    assert "UNNEST(cpc)" in manifest["bigquery_query"]
+    assert "bigquery_table" not in manifest
+    assert "bigquery_query" not in manifest
+    assert "cnipa_guide" not in manifest
     assert "lease renewal" in manifest["keywords"]["keywords_en"]
-    assert "controller\\'s state" in manifest["bigquery_query"]
     assert "仲裁节点" in manifest["keywords"]["untranslated_cn_terms"]
     assert manifest["target_ipc"]["status"] == "determined"
     assert manifest["target_ipc"]["ipc_codes"] == ["G06F11/30"]
     assert manifest["target_ipc"]["suggested_ipc_codes"] == ["H04L", "G06F", "H04W"]
-    assert "CNIPA 官方库检索仍需人工执行" in result.stdout
-    assert "不证明已完成 CNIPA 官方库检索" in manifest["cnipa_guide"]
+    assert "度衍命令检索" in result.stdout
+    assert "CNIPA" not in result.stdout
+    assert all("CNIPA" not in item for item in manifest["manual_actions_required"])
     uyanip = manifest["uyanip_plan"]
     assert uyanip["priority"] == 1
     assert "uyanip.com" in uyanip["command_url"]
@@ -69,6 +68,17 @@ def test_search_generator_produces_project_schema_query_and_gap_disclosure(tmp_p
     assert any(e["purpose"] == "determined_ipc" for e in uyanip["expressions"])
     assert any(e["purpose"] == "broad_expansion" for e in uyanip["expressions"])
     assert uyanip["field_codes"]["专利名称"] == "ZLMC"
+    gp = manifest["google_patents_plan"]
+    assert gp["priority"] == 2
+    assert gp["channel"] == "google_patents_web"
+    assert gp["search_url"] == "https://patents.google.com/"
+    assert gp["queries"], "至少生成一个 Google Patents 网页检索式"
+    assert all(
+        q["result_url"].startswith("https://patents.google.com/?q=")
+        for q in gp["queries"]
+    )
+    assert any(q["purpose"] == "determined_ipc" for q in gp["queries"])
+    assert any(q["purpose"] == "broad_expansion" for q in gp["queries"])
 
 
 
@@ -101,7 +111,7 @@ def test_search_generator_rejects_unbounded_empty_query(tmp_path):
     result = _run(SEARCH_SCRIPT, "--features", str(source), "--output", str(output))
 
     assert result.returncode == 2
-    assert "禁止生成全表" in result.stderr
+    assert "禁止生成空检索方案" in result.stderr
     assert not output.exists()
 
 

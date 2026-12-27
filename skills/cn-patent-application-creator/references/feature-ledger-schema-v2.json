@@ -71,11 +71,11 @@
     "search_status": {
       "type": "object",
       "required": [
-        "cnipa_manual_search",
+        "patent_search",
         "statement"
       ],
       "properties": {
-        "cnipa_manual_search": {
+        "patent_search": {
           "enum": [
             "completed",
             "not_completed",

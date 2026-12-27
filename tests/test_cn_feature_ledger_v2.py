@@ -68,7 +68,7 @@ def fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     ]
     write_json(ledger, {
         "schema_id": "cn-patent-feature-ledger/v2", "case_id": "case", "generated_at": "2026-09-01", "legal_effect": "ADVISORY_ONLY",
-        "closest_prior_art": [], "search_status": {"cnipa_manual_search": "completed", "statement": "已完成"}, "features": features,
+        "closest_prior_art": [], "search_status": {"patent_search": "completed", "statement": "已完成"}, "features": features,
         "claim_data_flows": [
             {"claim_number": 1, "claim_type": "method", "entry_feature_ids": ["F001"], "ordered_feature_ids": ["F001", "F002", "F003"], "merge_feature_ids": [], "normal_exit_feature_ids": ["F003"], "exception_path_ids": ["E001"], "storage_feature_ids": ["F003"]},
             {"claim_number": 9, "claim_type": "system", "entry_feature_ids": ["F001"], "ordered_feature_ids": ["F001", "F002", "F003"], "merge_feature_ids": [], "normal_exit_feature_ids": ["F003"], "exception_path_ids": ["E001"], "storage_feature_ids": ["F003"]},
@@ -157,7 +157,7 @@ def _make_minimal_ledger(tmp_path: Path, features: list[dict]) -> tuple[Path, Pa
         "generated_at": "2026-09-01",
         "legal_effect": "ADVISORY_ONLY",
         "closest_prior_art": [],
-        "search_status": {"cnipa_manual_search": "completed", "statement": "已完成"},
+        "search_status": {"patent_search": "completed", "statement": "已完成"},
         "features": features,
     })
     return ledger_path, claims_path, spec_path, output_path

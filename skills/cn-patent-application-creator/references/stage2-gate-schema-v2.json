@@ -4,11 +4,11 @@
   "title": "中国发明专利起草阶段门 v2",
   "description": "在 v1 基础上增加目标 IPC 判定、候选 IPC 来源和 IPC 加权范本选择证据。",
   "type": "object",
-  "required": ["schema_id", "case_id", "cnipa_manual_search", "template_selection", "style_brief_path", "feature_ledger_path"],
+  "required": ["schema_id", "case_id", "patent_search", "template_selection", "style_brief_path", "feature_ledger_path"],
   "properties": {
     "schema_id": {"const": "cn-patent-stage2-gate/v2"},
     "case_id": {"type": "string", "minLength": 1},
-    "cnipa_manual_search": {"type": "object"},
+    "patent_search": {"type": "object"},
     "template_selection": {
       "type": "object",
       "required": ["status"],

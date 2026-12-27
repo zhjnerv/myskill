@@ -914,7 +914,8 @@ def render_table(ledger: dict[str, Any]) -> str:
     if search:
         lines.append("## 检索状态")
         lines.append("")
-        lines.append(f"- CNIPA 人工检索：{search.get('cnipa_manual_search', '未声明')}")
+        search_val = search.get("patent_search") or search.get("cnipa_manual_search") or "未声明"
+        lines.append(f"- 专利检索：{search_val}")
         lines.append(f"- 声明：{search.get('statement', '')}")
         if search.get("as_of_date"):
             lines.append(f"- 截止日期：{search['as_of_date']}")

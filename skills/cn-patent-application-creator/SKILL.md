@@ -1,6 +1,6 @@
 ---
 name: cn-patent-application-creator
-description: 本技能应在生成中国发明专利申请文件时使用——从代码库、技术交底书或零散材料出发，完成发明挖掘、检索式生成与 CNIPA 人工检索留档、可选范本风格学习、权利要求优先撰写、说明书法定格式输出、复用 -CN 审查链验证、攻击演练、提交包组装，以及按用户提供的 Word 模板把四文书合并为含原生公式和附图的单一 DOCX；也用于在没有方案通过检索时给出有证据支撑的放弃结论。不要用于：美国临时申请、PCT 国际申请或其他辖区申请文件的起草，也不要用于复制范本技术内容、替代专利代理师判断或输出"可申报""必获授权"结论。
+description: 本技能应在生成中国发明专利申请文件时使用——从代码库、技术交底书或零散材料出发，完成发明挖掘、度衍命令检索式生成与检索留档、可选范本风格学习、权利要求优先撰写、说明书法定格式输出、复用 -CN 审查链验证、攻击演练、提交包组装，以及按用户提供的 Word 模板把四文书合并为含原生公式和附图的单一 DOCX；也用于在没有方案通过检索时给出有证据支撑的放弃结论。不要用于：美国临时申请、PCT 国际申请或其他辖区申请文件的起草，也不要用于复制范本技术内容、替代专利代理师判断或输出"可申报""必获授权"结论。
 allowed-tools: Bash, Read, Write
 ---
 
@@ -85,9 +85,9 @@ python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-application-creato
   --output "<search-query.json>"
 ```
 
-**检索渠道优先级：① 度衍命令检索（uyanip.com，首选）→ ② CNIPA 专利检索及分析系统人工检索 → ③ Google Patents / BigQuery（补充验证）**；检索式构造与鼠标操作要点见 [references/uyanip-command-search-sop.md](references/uyanip-command-search-sop.md)。
+**检索渠道优先级：① 度衍命令检索（uyanip.com，首选）→ ② Google Patents 网页检索（patents.google.com，免费补充验证，不走 BigQuery）**；度衍检索式构造与操作要点见 [references/uyanip-command-search-sop.md](references/uyanip-command-search-sop.md)。
 
-`search-query.json` 固定输出 `cn-patent-template-search/v1`，含 `uyanip_plan`（现成检索式 + 结果页直开 URL）、`target_ipc` 判定状态、BigQuery SQL 与 CNIPA 人工检索清单；`target_ipc.status` 仅在显式提供 `ipc_codes` 时为 `determined`，否则不得进入范本排序。
+`search-query.json` 固定输出 `cn-patent-template-search/v1`，含 `uyanip_plan`（度衍首选检索式 + 结果页直开 URL）、`google_patents_plan`（Google Patents 网页补充检索式 + URL）、关键词与未映射中文词，以及 `target_ipc` 判定状态；`target_ipc.status` 仅在显式提供 `ipc_codes` 时为 `determined`，否则不得进入范本排序。
 
 形成 1—10 篇 `cn-patent-template-candidates/v1` 候选，优先同领域、已授权、权利要求不少于 10 项、说明书和附图完整，逐篇给出 `technical_relevance_score` 与理由，并**逐篇著录申请人（`applicant`）与代理机构（`agency`）**——这两项直接进入排序，缺一即按 0 分计并触发待决项。候选 IPC 获取顺序固定为 **EPO OPS → 分类缓存 → 候选输入**，未取得 IPC 的候选不得成为推荐或最终范本。
 
@@ -104,7 +104,7 @@ python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-application-creato
 **范本由用户确认，不由本技能替用户选定**；未确认前阶段门记 `pending` 并写入待决清单。已经检索到并写出 `template-style-guide.json` 的范本，确认前仍作为风格参照进入 `style-brief.json`，不得退回默认风格，也不得停下来等确认。只有用户明确拒绝，或尚未检索到范本时，才用默认起草策略。已经有候选却没有风格指南、文件缺失、哈希不一致或 schema 错误才阻断。技术内容不得从范本抄入。检索清单生成、候选门槛与排序命令的完整说明见 `references/search-and-template-flow.md`；评分算法、IPC 相似度分层与 EPO 降级规则见 `references/template-ipc-selection.md`。
 ### 2-B：提取范本风格并生成起草简报
 
-范本全文优先用现有 BigQuery 专利全文工具获取，否则由用户提供 UTF-8 文本。每篇范本运行 `analyze_template_style.py` 生成 `cn-patent-template-style/v1` 风格指南；多篇必须用 `merge_template_styles.py` 合成（禁止手写，组织方式取最保守值）；再由 `style_applicator.py` 生成 `cn-patent-style-brief/v1` 起草简报。
+范本全文优先从度衍详情页（`https://www.uyanip.com/detail?aid=<申请号>`）或 Google Patents 公开页面（`https://patents.google.com/patent/<公开号>/zh`）直接读取权利要求与说明书正文（或下载 PDF 文本），无法获取时由用户提供 UTF-8 文本。每篇范本运行 `analyze_template_style.py` 生成 `cn-patent-template-style/v1` 风格指南；多篇必须用 `merge_template_styles.py` 合成（禁止手写，组织方式取最保守值）；再由 `style_applicator.py` 生成 `cn-patent-style-brief/v1` 起草简报。
 
 分析器只提取结构与表达特征，不判断范本技术价值或法律有效性。**实施例形态由简报的 `organization` 决定**（`sectioned` 才允许拆成"实施例N"，`single_flow`/`none` 必须收敛为一条脉络）。合成规则、人工覆盖审计、简报字段与冲突处理见 `references/template-style-learning.md`。
 
@@ -113,7 +113,7 @@ python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-application-creato
 
 只查专利不够，致命对比文件常常是产品、开源代码、标准和论文。
 
-1. **专利文献**：本仓库的 BigQuery 检索工具（若已配置）覆盖含中国公开文本在内的全球专利。**仓库没有 CNIPA 官方检索接口**，中文关键词与分类号检索必须在 CNIPA 专利检索及分析系统人工补做，检索式、检索日期和命中结果一并留档；这条能力边界必须在文件包里明说，不得让读者以为已做过官方库穷举。
+1. **专利文献**：优先通过度衍命令检索（uyanip.com）执行中英文关键词与分类号检索，并以 Google Patents 网页检索（patents.google.com，免费网页端，不走 BigQuery）做补充验证与外文/全球公开文本核对；检索式、检索日期、命中数和筛选理由一并留档。检索覆盖受限于实际检索式与数据库范围，这条边界必须在文件包里明说，不得让读者以为已做过全库穷举。
 2. **抵触申请单独扫一遍**（专利法第九条；实施细则第四十七条；指南第二部分第三章第六节）。申请日以前提交、申请日以后才公布的在先申请同样破坏新颖性，而这类文献在起草时**原理上检索不到**。文件包必须把它写成一项无法消除的残余风险，而不是假装扫清了。
 3. **非专利文献**：按权利要求簇分派对抗性检索，每一路都被指示去**击毙**权利要求——在位产品实际做什么、开源实现读代码、标准组织、arXiv、工程博客、公司技术文档。
 4. 每一路返回逐项判定："我们有而它没有的"或"预期（破坏新颖性）"。汇总为：干净地带（写进独立权利要求）、**争议地带**（各特征单独已公开，但其耦合关系、时序条件、绑定集合或在 D1 语境下所起的作用未被任何单篇对比文件教导；中国实务中多数授权专利落在此带）、击杀区（绝不单独主张）、必读对比文件（代理师复核前必须读的）、未解决线索（被反爬拦截的页面等——上报用户，绝不无声丢弃）。
@@ -193,16 +193,16 @@ python3 "$ROOT/scripts/run_python.py" "$ROOT/skills/cn-patent-reviewer/scripts/v
 
 若申请目录已经产生检索清单、范本候选与选择、阶段门、区别特征台账或权利要求架构合同，应在 `prepare-input.json` 的可选 `provenance_artifacts` 中逐项声明相对路径。审查链会把这些前置工件的字节和集合哈希冻结到 `prepare-manifest`、语义输入和 bundle；任一工件变化都必须从 prepare 重新开始。该绑定只证明流程来源可复算，不替代新颖性、创造性或其他法律判断。
 
-迭代到零个确定性失败：每个被标记的权利要求要素都要逐字织进说明书；人工核实每一条 `REVIEW_REQUIRED` 并记录判定——人工这一轮是工作流的一部分，不是可选项。没有做过现有技术检索时，新颖性与创造性维度按契约必须保持 `INCONCLUSIVE`，这是设计上的 fail-closed，不要试图绕过。审查包里的 `INCONCLUSIVE` 只表示这一维还不能下法律结论。CNIPA 人工检索未完成只在流程待决里写一次，不要写进每一项权利要求的待决问题，也不要在权项问题里重复“新颖性和创造性不能下结论”。
+迭代到零个确定性失败：每个被标记的权利要求要素都要逐字织进说明书；人工核实每一条 `REVIEW_REQUIRED` 并记录判定——人工这一轮是工作流的一部分，不是可选项。没有做过现有技术检索时，新颖性与创造性维度按契约必须保持 `INCONCLUSIVE`，这是设计上的 fail-closed，不要试图绕过。审查包里的 `INCONCLUSIVE` 只表示这一维还不能下法律结论。专利检索未完成只在流程待决里写一次，不要写进每一项权利要求的待决问题，也不要在权项问题里重复“新颖性和创造性不能下结论”。
 
 **验证印章携带内容哈希，编辑会使它们失效。** 每条记录的检查结果必须声明其所检查工件文本的 SHA-256。之后任何编辑——加一项权利要求、动一句话——都会使该工件上的所有印章失效，打包前必须从 prepare 整链重跑。一份 README 对验证后又被编辑过的工件说"已验证"，是文件包能携带的最具破坏性的谎言。
 
 ## 阶段 5——两支红队，而不是一支
 
-必须跑两支独立红队：一支攻击权利要求的保护范围与创造性，一支攻击组装好的文件包（形式、支持、附图、DOCX）。攻击清单、常见漏攻项与处置规则见 `references/red-team-and-packaging.md`。报告使用 `cn-patent-red-team-report/v1`，由 `scripts/validate_red_team_report.py` 对照权利要求书、说明书、摘要、附图四份字节复核。结果只允许「攻击奏效 / 攻击未奏效 / 证据不足」；只有「攻击奏效」记 `RETURN_TO_DRAFTING` 并打回撰写。待决项放在同一报告的 `pending_decisions`，形状必须能被 `collect_pending_decisions.py` 直接读取。不要手写补丁报告，也不要给审查合同另加字段。权项待决只问这一项本身是否保留，不要附带“CNIPA 未检索”。
+必须跑两支独立红队：一支攻击权利要求的保护范围与创造性，一支攻击组装好的文件包（形式、支持、附图、DOCX）。攻击清单、常见漏攻项与处置规则见 `references/red-team-and-packaging.md`。报告使用 `cn-patent-red-team-report/v1`，由 `scripts/validate_red_team_report.py` 对照权利要求书、说明书、摘要、附图四份字节复核。结果只允许「攻击奏效 / 攻击未奏效 / 证据不足」；只有「攻击奏效」记 `RETURN_TO_DRAFTING` 并打回撰写。待决项放在同一报告的 `pending_decisions`，形状必须能被 `collect_pending_decisions.py` 直接读取。不要手写补丁报告，也不要给审查合同另加字段。权项待决只问这一项本身是否保留，不要附带“专利检索未完成”。
 ## 阶段 6——打包
 
-先汇总待决事项，再出两种副本。判断题不让流程停下：各脚本采用保守默认，并在 `pending_decisions` 留痕。汇总时删掉材料未写明的公开和优先权问题。CNIPA 人工检索未完成只保留 `search.cnipa_manual_search_pending_authorization` 这一条；其他问题里重复的“CNIPA未检索”，以及据此写的“新颖性、创造性不能下结论”，一并删掉。打包前用 `collect_pending_decisions.py --docx <最终申请文件.docx>`（可传 `--feature-ledger` 替换内部特征代码）汇总；人可读的清单仍是该 docx 同目录的 `待决文件.md`。审稿版不把编号或待决段插进正文，而是在对应段落挂载可独立决定的 Word 审阅批注（默认批注人 `Mr.Smith`）：问题、当前稿做法和全部备选都在批注里，不使用 `F000` 特征代码，也不用再打开其他文件。源稿和审查包不写这些内容，提交版不写批注并继续剥离残留标记。交付范围和打包门禁见 `references/red-team-and-packaging.md`，回读规则见 `references/pending-decisions.md`。
+先汇总待决事项，再出两种副本。判断题不让流程停下：各脚本采用保守默认，并在 `pending_decisions` 留痕。汇总时删掉材料未写明的公开和优先权问题。专利检索未完成只保留 `search.patent_search_pending_authorization` 这一条；其他问题里重复的“专利检索未完成”，以及据此写的“新颖性、创造性不能下结论”，一并删掉。打包前用 `collect_pending_decisions.py --docx <最终申请文件.docx>`（可传 `--feature-ledger` 替换内部特征代码）汇总；人可读的清单仍是该 docx 同目录的 `待决文件.md`。审稿版不把编号或待决段插进正文，而是在对应段落挂载可独立决定的 Word 审阅批注（默认批注人 `Mr.Smith`）：问题、当前稿做法和全部备选都在批注里，不使用 `F000` 特征代码，也不用再打开其他文件。源稿和审查包不写这些内容，提交版不写批注并继续剥离残留标记。交付范围和打包门禁见 `references/red-team-and-packaging.md`，回读规则见 `references/pending-decisions.md`。
 ### Word 模板组装（用户要求单一 Word 文件时）
 
 用户要求单一 Word 文件时，读取 `references/docx-assembly.md`（含阶段 6 组装门禁、待决标记与两种副本）并运行 `scripts/assemble_application_docx.py`。默认模板是仓库根目录 `模版.docx`，不读取案件目录的 `输出模版.docx`；只有显式 `--template` 才替换。随后必须运行 `scripts/verify_docx_assembly.py`，附图属于交付范围时再运行 `cn-patent-diagram-generator/scripts/verify_drawing_docx_delivery.py`。DOCX 是交付容器，不是第五类法定技术文书。

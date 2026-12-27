@@ -19,7 +19,7 @@
 - 检索阶段以 `cn-patent-template-search/v1`、`cn-patent-template-selection/v2` 交接（v2 把申请人/代理机构质量纳入范本加权）。
 - 起草阶段以 `cn-patent-feature-ledger/v2`、`cn-patent-stage2-gate/v2`、`cn-patent-inventive-step-map/v1` 和 `cn-patent-claim-architecture/v1` 交接。
 - 判断题类门（检索/范本/IPC 缺用户原话、复核未批准、公知常识 medium、视觉复核未批准等）不阻断，以各报告的 `pending_decisions` 交接；打包前由 `collect_pending_decisions.py` 汇总为 `cn-patent-pending-decisions/v1`，并强制写出最终申请文件同目录的 `待决文件.md`。人的修改由 `read_pending_file.py` 收成 `cn-patent-pending-resolutions/v1`。阶段门 `CLEARED_WITH_PENDING` 与 `CLEARED` 同样允许进入下一阶段。
-- 材料未写明公开或优先权时不生成待决。CNIPA 人工检索未完成只保留一条流程待决；权项待决不重复“未检索”或“新颖性、创造性不能下结论”。
+- 材料未写明公开或优先权时不生成待决。专利检索未完成只保留一条流程待决；权项待决不重复“未检索”或“新颖性、创造性不能下结论”。
 - 附图阶段以 `cn-patent-drawing-brief/v4`、可选且已批准的 `cn-patent-drawing-style-brief/v1`、同图修改稿的安全重建报告、`cn-patent-drawing-visual-review/v2` 和最终验证报告交接。
 - 审查阶段以 `cn-patent-review-raw-report/v2` 和 review bundle 交接。
 - DOCX 阶段只消费已经通过前序门禁的四文书，不反向修改技术事实。待决回读取的是四文书源稿；组装器仍然不改技术内容。
